@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Building2, ChartNoAxesCombined, ClipboardList, LayoutDashboard, LoaderCircle, LogOut, UserRound, Settings, ChevronDown, Users, Wrench } from "lucide-react";
+import { Building2, ChartNoAxesCombined, ClipboardList, LayoutDashboard, LoaderCircle, LogOut, UserRound, Settings, ChevronDown, Users, Wrench, Boxes } from "lucide-react";
 import { apiRequest, User } from "@/lib/api";
 
 interface AdminSession {
@@ -24,6 +24,7 @@ const links = [
   { href: "/admin/users", label: "Users", icon: Users },
   { href: "/admin/departments", label: "Departments", icon: Building2 },
   { href: "/admin/support-teams", label: "Support teams", icon: Wrench },
+  { href: "/admin/assets", label: "Assets", icon: Boxes },
   { href: "/admin/analytics", label: "Analytics", icon: ChartNoAxesCombined },
 ];
 

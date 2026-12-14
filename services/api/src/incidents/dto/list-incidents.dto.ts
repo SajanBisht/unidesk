@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { IncidentStatus, Priority } from '@prisma/client';
 
 export class ListIncidentsDto {
@@ -23,6 +23,10 @@ export class ListIncidentsDto {
   @IsOptional()
   @IsEnum(Priority)
   priority?: Priority;
+
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
@@ -60,6 +64,14 @@ export class ListIncidentsDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   slaAtRisk?: boolean;
+
+  @IsOptional()
+  @IsIn(['createdAt', 'priority', 'status', 'title'])
+  sortBy: 'createdAt' | 'priority' | 'status' | 'title' = 'createdAt';
+
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  sortOrder: 'asc' | 'desc' = 'desc';
 
   @IsOptional()
   @Transform(({ value }) => value === true || value === 'true')

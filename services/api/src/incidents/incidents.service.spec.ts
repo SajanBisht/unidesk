@@ -14,6 +14,7 @@ describe('IncidentsService incident number generation', () => {
     $executeRaw: vi.fn(),
     user: {
       findUnique: vi.fn(),
+      findMany: vi.fn(),
     },
     incidentCategory: {
       findUnique: vi.fn(),
@@ -33,6 +34,10 @@ describe('IncidentsService incident number generation', () => {
     },
     auditLog: {
       create: vi.fn(),
+    },
+    notification: {
+      create: vi.fn(),
+      createMany: vi.fn(),
     },
   };
   let transactionOptions: { maxWait: number; timeout: number } | undefined;
@@ -99,6 +104,7 @@ describe('IncidentsService incident number generation', () => {
       defaultTeamId: null,
     });
     tx.sLAPolicy.findFirst.mockResolvedValue(null);
+    tx.user.findMany.mockResolvedValue([]);
     prisma.notification.create.mockImplementation(async () => {
       if (transactionActive) throw new Error('Notification must run after transaction commit');
       return {};
@@ -138,6 +144,7 @@ describe('IncidentsService incident number generation', () => {
 
     expect(tx.$executeRaw).toHaveBeenCalledOnce();
     expect(tx.incident.create).toHaveBeenCalledOnce();
+    expect(tx.notification.create).toHaveBeenCalledOnce();
     expect(transactionOptions).toEqual({ maxWait: 5_000, timeout: 15_000 });
   });
 
@@ -189,6 +196,7 @@ describe('IncidentsService incident number generation', () => {
       expect.objectContaining({ teamId: 'team-id', assigneeId: null }),
     );
     expect(prisma.notification.create).not.toHaveBeenCalled();
+    expect(tx.notification.create).toHaveBeenCalledOnce();
   });
 
   it('rolls back incident insertion when a transactional audit write fails', async () => {

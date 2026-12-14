@@ -1,38 +1,59 @@
 import { BadRequestException } from '@nestjs/common';
-import { IncidentStatus, Role } from '@prisma/client';
+import { AssignmentState, IncidentStatus, Role } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthenticatedUser } from '../common/auth.decorator.js';
 import { IncidentsService } from './incidents.service.js';
 
-const actor: AuthenticatedUser = {
+const admin: AuthenticatedUser = {
   sub: 'administrator-id',
   email: 'admin@university.edu',
   role: Role.ADMINISTRATOR,
 };
 
+const technician: AuthenticatedUser = {
+  sub: 'technician-id',
+  email: 'tech@university.edu',
+  role: Role.TECHNICIAN,
+};
+
 describe('IncidentsService assignment and status management', () => {
   it('rejects disallowed status transitions without writing records', async () => {
     const tx = {
-      incident: { findUnique: vi.fn().mockResolvedValue({ status: IncidentStatus.NEW }), update: vi.fn() },
+      incident: {
+        findUnique: vi.fn().mockResolvedValue({
+          status: IncidentStatus.NEW,
+          assignmentHistory: [],
+        }),
+        updateMany: vi.fn(),
+      },
     };
     const prisma = {
-      incident: { findUnique: vi.fn().mockResolvedValue({ id: 'incident-id', requesterId: 'reporter', assigneeId: null, teamId: null }) },
       $transaction: vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx)),
     };
     const service = new IncidentsService(prisma as never);
 
-    await expect(service.updateStatus('incident-id', actor, {
+    await expect(service.updateStatus('incident-id', admin, {
       status: IncidentStatus.CLOSED,
       resolution: 'Completed by administrator.',
     })).rejects.toBeInstanceOf(BadRequestException);
-    expect(tx.incident.update).not.toHaveBeenCalled();
+    expect(tx.incident.updateMany).not.toHaveBeenCalled();
   });
 
-  it('records previous and new status and marks breached SLA tracking atomically', async () => {
+  it('records status changes and updates SLA tracking in one transaction', async () => {
+    const current = {
+      id: 'incident-id',
+      number: 'INC-2026-00001',
+      requesterId: 'reporter-id',
+      status: IncidentStatus.IN_PROGRESS,
+      assignmentHistory: [],
+    };
     const tx = {
       incident: {
-        findUnique: vi.fn().mockResolvedValue({ status: IncidentStatus.IN_PROGRESS }),
-        update: vi.fn().mockResolvedValue({ id: 'incident-id', status: IncidentStatus.RESOLVED }),
+        findUnique: vi.fn().mockResolvedValueOnce(current).mockResolvedValueOnce({
+          ...current,
+          status: IncidentStatus.RESOLVED,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       sLATracking: {
         findUnique: vi.fn().mockResolvedValue({
@@ -46,22 +67,14 @@ describe('IncidentsService assignment and status management', () => {
       incidentActivity: { create: vi.fn().mockResolvedValue({}) },
       notification: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
+      user: { findMany: vi.fn().mockResolvedValue([]) },
     };
     const prisma = {
-      incident: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'incident-id',
-          number: 'INC-2026-00001',
-          requesterId: 'reporter-id',
-          assigneeId: null,
-          teamId: null,
-        }),
-      },
       $transaction: vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx)),
     };
     const service = new IncidentsService(prisma as never);
 
-    await service.updateStatus('incident-id', actor, {
+    await service.updateStatus('incident-id', admin, {
       status: IncidentStatus.RESOLVED,
       resolution: 'Network access restored.',
     });
@@ -79,7 +92,7 @@ describe('IncidentsService assignment and status management', () => {
     }));
   });
 
-  it('ranks active eligible team technicians by open assigned workload', async () => {
+  it('ranks eligible team technicians by active open workload', async () => {
     const prisma = {
       supportTeamMember: {
         findMany: vi.fn().mockResolvedValue([
@@ -100,25 +113,38 @@ describe('IncidentsService assignment and status management', () => {
 
     expect(suggestions[0]).toEqual(expect.objectContaining({ id: 'available-tech', openWorkload: 1 }));
     expect(prisma.supportTeamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ teamId: 'team-id', isActive: true, team: { isActive: true } }),
+      where: expect.objectContaining({
+        teamId: 'team-id',
+        isActive: true,
+        team: { isActive: true },
+        user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } },
+      }),
     }));
   });
 
-  it('validates team membership and audits a technician reassignment in one transaction', async () => {
+  it('validates team membership and records reassignment atomically', async () => {
     const tx = {
       incident: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'incident-id',
-          number: 'INC-2026-00002',
-          title: 'Network issue',
-          requesterId: 'reporter-id',
-          assigneeId: 'old-tech',
-          teamId: 'team-id',
-        }),
-        update: vi.fn().mockResolvedValue({ id: 'incident-id', assigneeId: 'new-tech', teamId: 'team-id' }),
+        findUnique: vi.fn()
+          .mockResolvedValueOnce({
+            id: 'incident-id',
+            number: 'INC-2026-00002',
+            title: 'Network issue',
+            status: IncidentStatus.ACCEPTED,
+            requesterId: 'reporter-id',
+            assigneeId: 'old-tech',
+            teamId: 'team-id',
+          })
+          .mockResolvedValueOnce({ id: 'incident-id', assigneeId: 'new-tech', teamId: 'team-id' }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
-      supportTeam: { findFirst: vi.fn().mockResolvedValue({ id: 'team-id' }) },
+      supportTeam: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'team-id' }),
+        findUnique: vi.fn().mockResolvedValue({ name: 'Network Support' }),
+      },
       supportTeamMember: { findFirst: vi.fn().mockResolvedValue({ id: 'membership-id' }) },
+      user: { findUnique: vi.fn().mockResolvedValue({ firstName: 'New', lastName: 'Technician' }) },
+      incidentAssignmentHistory: { create: vi.fn().mockResolvedValue({}) },
       incidentActivity: { create: vi.fn().mockResolvedValue({}) },
       notification: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
@@ -128,15 +154,18 @@ describe('IncidentsService assignment and status management', () => {
     };
     const service = new IncidentsService(prisma as never);
 
-    await service.assign('incident-id', actor, { teamId: 'team-id', assigneeId: 'new-tech' });
+    await service.assign('incident-id', admin, { teamId: 'team-id', assigneeId: 'new-tech' });
 
     expect(tx.supportTeamMember.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
         teamId: 'team-id',
         userId: 'new-tech',
         isActive: true,
-        user: { isActive: true, role: Role.TECHNICIAN },
+        user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } },
       }),
+    }));
+    expect(tx.incidentAssignmentHistory.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: AssignmentState.REASSIGNED, actorId: admin.sub }),
     }));
     expect(tx.incidentActivity.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'REASSIGNED' }),
@@ -146,5 +175,117 @@ describe('IncidentsService assignment and status management', () => {
         metadata: expect.objectContaining({ previousAssigneeId: 'old-tech', assigneeId: 'new-tech' }),
       }),
     }));
+  });
+
+  it('accepts a current assignment and advances a new incident to accepted', async () => {
+    const tx = {
+      incident: {
+        findUnique: vi.fn().mockResolvedValueOnce({
+          id: 'incident-id',
+          number: 'INC-2026-00003',
+          status: IncidentStatus.NEW,
+          requesterId: 'reporter-id',
+          assigneeId: technician.sub,
+          assignmentHistory: [{ id: 'assignment-id', state: AssignmentState.ASSIGNED, assigneeId: technician.sub }],
+        }).mockResolvedValueOnce({ id: 'incident-id', status: IncidentStatus.ACCEPTED }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      incidentAssignmentHistory: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      incidentActivity: { create: vi.fn().mockResolvedValue({}) },
+      notification: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      sLATracking: {
+        findUnique: vi.fn().mockResolvedValue({
+          responseDueAt: new Date(0),
+          respondedAt: null,
+          breached: false,
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx)),
+    };
+    const service = new IncidentsService(prisma as never);
+
+    await service.respondToAssignment('incident-id', technician, true);
+
+    expect(tx.incidentAssignmentHistory.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'assignment-id', state: { in: [AssignmentState.ASSIGNED, AssignmentState.REASSIGNED] } },
+      data: expect.objectContaining({ state: AssignmentState.ACCEPTED, respondedAt: expect.any(Date) }),
+    }));
+    expect(tx.incident.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'incident-id', assigneeId: technician.sub }),
+      data: { status: IncidentStatus.ACCEPTED },
+    }));
+    expect(tx.incidentActivity.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'ASSIGNMENT_ACCEPTED', actorId: technician.sub }),
+    }));
+    expect(tx.incidentActivity.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        action: 'STATUS_ACCEPTED',
+        details: expect.stringContaining('NEW to ACCEPTED'),
+      }),
+    }));
+    expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        action: 'INCIDENT_STATUS_ACCEPTED',
+        metadata: expect.objectContaining({ previousStatus: IncidentStatus.NEW, newStatus: IncidentStatus.ACCEPTED }),
+      }),
+    }));
+    expect(tx.sLATracking.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ respondedAt: expect.any(Date), breached: true }),
+    }));
+  });
+
+  it('requires a rejection reason and clears rejected assignee without cancelling the incident', async () => {
+    const tx = {
+      incident: {
+        findUnique: vi.fn().mockResolvedValueOnce({
+          id: 'incident-id',
+          number: 'INC-2026-00004',
+          status: IncidentStatus.ACCEPTED,
+          requesterId: 'reporter-id',
+          assigneeId: technician.sub,
+          assignmentHistory: [{ id: 'assignment-id', state: AssignmentState.ASSIGNED, assigneeId: technician.sub }],
+        }).mockResolvedValueOnce({ id: 'incident-id', status: IncidentStatus.ACCEPTED, assigneeId: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      incidentAssignmentHistory: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      incidentActivity: { create: vi.fn().mockResolvedValue({}) },
+      notification: { create: vi.fn().mockResolvedValue({}), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      user: { findMany: vi.fn().mockResolvedValue([{ id: admin.sub }]) },
+    };
+    const prisma = {
+      $transaction: vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx)),
+    };
+    const service = new IncidentsService(prisma as never);
+
+    await expect(service.respondToAssignment('incident-id', technician, false, 'Outside my support scope.'))
+      .resolves.toEqual(expect.objectContaining({ status: IncidentStatus.ACCEPTED, assigneeId: null }));
+    expect(tx.incidentAssignmentHistory.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        state: AssignmentState.REJECTED,
+        rejectionReason: 'Outside my support scope.',
+      }),
+    }));
+    expect(tx.incident.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'incident-id', assigneeId: technician.sub }),
+      data: { assigneeId: null },
+    }));
+    expect(tx.incidentActivity.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'ASSIGNMENT_REJECTED' }),
+    }));
+    expect(tx.user.findMany).toHaveBeenCalled();
+  });
+
+  it('does not open a transaction when assignment rejection has no reason', async () => {
+    const prisma = { $transaction: vi.fn() };
+    const service = new IncidentsService(prisma as never);
+
+    await expect(service.respondToAssignment('incident-id', technician, false, '   '))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

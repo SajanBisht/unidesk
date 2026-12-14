@@ -47,9 +47,19 @@ import {
   UserPage,
 } from "@/lib/api";
 
-type View = "Overview" | "Incidents" | "Service Requests" | "Assets" | "Users" | "Notifications";
+type View = "Overview" | "Incidents" | "My Assigned Incidents" | "Service Requests" | "Assets" | "Users" | "Notifications";
 type IncidentDetails = Incident & {
   resolution: string | null;
+  assignmentHistory: Array<{
+    id: string;
+    state: string;
+    assignedAt: string;
+    respondedAt: string | null;
+    rejectionReason: string | null;
+    assignee: { id: string; firstName: string; lastName: string } | null;
+    actor: { id: string; firstName: string; lastName: string; role: string };
+    team: { id: string; name: string } | null;
+  }>;
   comments: Array<{
     id: string;
     body: string;
@@ -57,7 +67,7 @@ type IncidentDetails = Incident & {
     createdAt: string;
     author: { firstName: string; lastName: string; role: string };
   }>;
-  activities: Array<{ id: string; action: string; details: string | null; createdAt: string }>;
+  activities: Array<{ id: string; action: string; details: string | null; createdAt: string; actor: { id: string; firstName: string; lastName: string; role: string } | null }>;
   sla: { responseDueAt: string; resolutionDueAt: string; breached: boolean } | null;
 };
 type AssignmentOption = { id: string; firstName: string; lastName: string; openWorkload: number };
@@ -68,6 +78,15 @@ const navigation: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Service Requests", icon: Boxes },
   { label: "Assets", icon: PackageSearch },
 ];
+const statusTransitions: Record<string, string[]> = {
+  NEW: ["ACCEPTED", "CANCELLED"],
+  ACCEPTED: ["IN_PROGRESS", "PENDING", "RESOLVED", "CANCELLED"],
+  IN_PROGRESS: ["PENDING", "RESOLVED", "CANCELLED"],
+  PENDING: ["IN_PROGRESS", "RESOLVED", "CANCELLED"],
+  RESOLVED: ["IN_PROGRESS", "CLOSED"],
+  CLOSED: [],
+  CANCELLED: [],
+};
 
 function friendlyDate(date = new Date()) {
   return new Intl.DateTimeFormat("en", {
@@ -148,9 +167,12 @@ export default function Home() {
   const [assignmentOptions, setAssignmentOptions] = useState<AssignmentOption[]>([]);
   const [assignmentTeamId, setAssignmentTeamId] = useState("");
   const [assignmentTechnicianId, setAssignmentTechnicianId] = useState("");
+  const [assignmentResponseReason, setAssignmentResponseReason] = useState("");
+  const [incidentStatusDraft, setIncidentStatusDraft] = useState("");
 
   const canManageUsers = user?.role === "ADMINISTRATOR" || user?.role === "SUPER_ADMIN";
-  const canUpdateIncidents = user?.role === "TECHNICIAN" || canManageUsers;
+  const canUpdateIncidents = user?.role === "TECHNICIAN" || user?.role === "FACULTY" || canManageUsers;
+  const isTechnicalStaff = user?.role === "TECHNICIAN" || user?.role === "FACULTY";
   const isRequester = user?.role === "STUDENT" || user?.role === "FACULTY";
   const initials = useMemo(
     () => `${user?.firstName?.[0] ?? ""}${user?.lastName?.[0] ?? ""}`.toUpperCase(),
@@ -231,7 +253,7 @@ export default function Home() {
       setLoading(true);
       setError("");
       try {
-        if (view === "Incidents") {
+        if (view === "Incidents" || view === "My Assigned Incidents") {
           const params = new URLSearchParams({ page: String(page), pageSize: "20" });
           if (search.trim()) params.set("search", search.trim());
           if (status) params.set("status", status);
@@ -240,7 +262,8 @@ export default function Home() {
             const value = routeParams.get(key);
             if (value) params.set(key === "open" ? "openOnly" : key, value);
           }
-          setIncidents(await apiRequest<IncidentPage>(`/incidents?${params}`, token));
+          const route = view === "My Assigned Incidents" ? "/incidents/assigned" : "/incidents";
+          setIncidents(await apiRequest<IncidentPage>(`${route}?${params}`, token));
         } else if (view === "Assets") {
           setAssets(await apiRequest<Asset[]>("/assets", token));
         } else if (view === "Service Requests") {
@@ -275,7 +298,7 @@ export default function Home() {
     queueMicrotask(() => {
       const params = new URLSearchParams(window.location.search);
       const view = params.get("view");
-      if (view === "Incidents" || view === "Service Requests" || view === "Assets" || view === "Users" || view === "Notifications") setActive(view);
+      if (view === "Incidents" || view === "My Assigned Incidents" || view === "Service Requests" || view === "Assets" || view === "Users" || view === "Notifications") setActive(view);
       if (params.get("status")) setIncidentStatus(params.get("status") ?? "");
       if (params.get("requestStatus")) setRequestStatus(params.get("requestStatus") ?? "");
     });
@@ -314,6 +337,8 @@ export default function Home() {
     try {
       const incident = await apiRequest<IncidentDetails>(`/incidents/${id}`, token);
       setSelectedIncident(incident);
+      setIncidentStatusDraft(incident.status);
+      setAssignmentResponseReason("");
       setAssignmentTeamId(incident.team?.id ?? "");
       setAssignmentTechnicianId(incident.assignee?.id ?? "");
       if (canManageUsers) {
@@ -478,12 +503,60 @@ export default function Home() {
     }
   }
 
+  async function markAllNotificationsRead() {
+    if (!token || unreadCount === 0) return;
+    setError("");
+    try {
+      await apiRequest("/notifications/read-all", token, { method: "PATCH" });
+      setNotifications((current) => current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to mark notifications as read.");
+    }
+  }
+
+  async function openNotification(notification: Notification) {
+    await markNotificationRead(notification);
+    if (!notification.link) return;
+    const target = new URL(notification.link, window.location.origin);
+    router.push(`${target.pathname}${target.search}`);
+    const view = target.searchParams.get("view");
+    if (view === "Incidents" || view === "My Assigned Incidents" || view === "Service Requests" || view === "Assets" || view === "Users" || view === "Notifications") {
+      chooseView(view);
+    } else {
+      router.push(notification.link);
+      return;
+    }
+    const incidentId = target.searchParams.get("incidentId");
+    if (incidentId) void openIncident(incidentId);
+    if (view === "Service Requests" && target.searchParams.get("requestId")) void loadView("Service Requests");
+  }
+
+  async function respondToAssignment(accepted: boolean) {
+    if (!token || !selectedIncident) return;
+    setLoading(true);
+    setError("");
+    try {
+      await apiRequest(`/incidents/${selectedIncident.id}/assignment/${accepted ? "accept" : "reject"}`, token, {
+        method: "POST",
+        body: JSON.stringify(accepted ? {} : { reason: assignmentResponseReason.trim() }),
+      });
+      await openIncident(selectedIncident.id);
+      await loadView("My Assigned Incidents");
+      setNotice(accepted ? "Incident assignment accepted." : "Incident assignment rejected and returned for reassignment.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to respond to assignment.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function updateIncidentStatus(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!token || !selectedIncident) return;
     const form = new FormData(event.currentTarget);
-    const status = String(form.get("status"));
+    const status = incidentStatusDraft;
     const resolution = String(form.get("resolution") ?? "").trim();
+    const reason = String(form.get("reason") ?? "").trim();
     if (status === selectedIncident.status) {
       setNotice("The incident is already in that status.");
       return;
@@ -493,7 +566,7 @@ export default function Home() {
     try {
       await apiRequest(`/incidents/${selectedIncident.id}/status`, token, {
         method: "PATCH",
-        body: JSON.stringify({ status, ...(resolution ? { resolution } : {}) }),
+        body: JSON.stringify({ status, ...(resolution ? { resolution } : {}), ...(reason ? { reason } : {}) }),
       });
       await openIncident(selectedIncident.id);
       await refreshDashboard(token);
@@ -637,6 +710,28 @@ export default function Home() {
   const navItems = canManageUsers
     ? [...navigation, { label: "Users" as const, icon: Users }]
     : navigation;
+  const visibleNavItems = isTechnicalStaff
+    ? [...navItems, { label: "My Assigned Incidents" as const, icon: TicketCheck }]
+    : navItems;
+  const latestAssignment = selectedIncident?.assignmentHistory.at(-1);
+  const isPendingAssignment = Boolean(
+    isTechnicalStaff &&
+    selectedIncident?.assignee?.id === user.id &&
+    latestAssignment &&
+    ["ASSIGNED", "REASSIGNED"].includes(latestAssignment.state),
+  );
+  const canUpdateIncidentStatus = Boolean(
+    canManageUsers ||
+    (isTechnicalStaff &&
+      selectedIncident?.assignee?.id === user.id &&
+      (latestAssignment?.state === "ACCEPTED" || selectedIncident.assignmentHistory.length === 0)),
+  );
+  const statusOptions = selectedIncident
+    ? Array.from(new Set([
+        selectedIncident.status,
+        ...(canManageUsers ? statusTransitions[selectedIncident.status] ?? [] : ["IN_PROGRESS", "PENDING", "RESOLVED"].filter((status) => statusTransitions[selectedIncident.status]?.includes(status))),
+      ]))
+    : [];
   const unreadCount = notifications.filter((item) => !item.readAt).length;
 
   return (
@@ -651,7 +746,7 @@ export default function Home() {
         <nav className="flex-1 px-3 pt-3" aria-label="Main navigation">
           <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[.16em] text-[#aaaebe]">Workspace</p>
           {canManageUsers && <a href="/admin" className="mb-1 flex h-10 items-center rounded-lg px-3 text-[13px] font-medium text-[#777b8c] hover:bg-[#f7f7fb] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]"><LayoutDashboard size={17} /><span className="ml-3">Administration</span></a>}
-          {navItems.map(({ label, icon: Icon }) => (
+          {visibleNavItems.map(({ label, icon: Icon }) => (
             <button key={label} onClick={() => chooseView(label)} aria-current={active === label ? "page" : undefined} className={`mb-1 flex h-10 w-full items-center rounded-lg px-3 text-[13px] font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6] ${active === label ? "bg-[#efeffd] text-[#5951cf]" : "text-[#777b8c] hover:bg-[#f7f7fb] hover:text-[#333643]"}`}>
               <Icon size={17} strokeWidth={active === label ? 2.3 : 1.8} /><span className="ml-3">{label}</span>
             </button>
@@ -749,22 +844,22 @@ export default function Home() {
             </>
           )}
 
-          {active === "Incidents" && (
+          {(active === "Incidents" || active === "My Assigned Incidents") && (
             <section className="overflow-hidden rounded-xl border border-[#e8e9ef] bg-white">
               <div className="flex flex-wrap items-center gap-3 border-b border-[#eff0f4] px-5 py-4">
-                <h2 className="mr-auto text-sm font-bold">Incidents <span className="ml-1 font-normal text-[#9a9dab]">{incidents?.total ?? ""}</span></h2>
-                <form role="search" onSubmit={(event) => { event.preventDefault(); setIncidentPage(1); void loadView("Incidents", 1, incidentSearch, incidentStatus); }} className="flex gap-2">
+                <h2 className="mr-auto text-sm font-bold">{active === "My Assigned Incidents" ? "My Assigned Incidents" : "Incidents"} <span className="ml-1 font-normal text-[#9a9dab]">{incidents?.total ?? ""}</span></h2>
+                <form role="search" onSubmit={(event) => { event.preventDefault(); setIncidentPage(1); void loadView(active, 1, incidentSearch, incidentStatus); }} className="flex gap-2">
                   <label className="sr-only" htmlFor="incident-search">Search incidents</label>
                   <input id="incident-search" value={incidentSearch} onChange={(event) => setIncidentSearch(event.target.value)} placeholder="Search incidents" className="h-9 w-44 rounded-lg border border-[#e5e6ed] px-3 text-xs outline-none focus:border-[#aaa7eb]" />
                   <label className="sr-only" htmlFor="incident-status">Filter by status</label>
-                  <select id="incident-status" value={incidentStatus} onChange={(event) => { setIncidentStatus(event.target.value); setIncidentPage(1); void loadView("Incidents", 1, incidentSearch, event.target.value); }} className="h-9 rounded-lg border border-[#e5e6ed] bg-white px-2 text-xs">
+                  <select id="incident-status" value={incidentStatus} onChange={(event) => { setIncidentStatus(event.target.value); setIncidentPage(1); void loadView(active, 1, incidentSearch, event.target.value); }} className="h-9 rounded-lg border border-[#e5e6ed] bg-white px-2 text-xs">
                     <option value="">All statuses</option>
                     {["NEW", "ACCEPTED", "IN_PROGRESS", "PENDING", "RESOLVED", "CLOSED", "CANCELLED"].map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}
                   </select>
                 </form>
               </div>
               <IncidentTable incidents={incidents?.items ?? []} loading={loading} onSelect={(id) => void openIncident(id)} />
-              <Pagination page={incidents?.page ?? incidentPage} pageSize={incidents?.pageSize ?? 20} total={incidents?.total ?? 0} onPage={(page) => { setIncidentPage(page); void loadView("Incidents", page); }} />
+              <Pagination page={incidents?.page ?? incidentPage} pageSize={incidents?.pageSize ?? 20} total={incidents?.total ?? 0} onPage={(page) => { setIncidentPage(page); void loadView(active, page); }} />
             </section>
           )}
 
@@ -791,8 +886,8 @@ export default function Home() {
 
           {active === "Notifications" && (
             <section className="overflow-hidden rounded-xl border border-[#e8e9ef] bg-white">
-              <div className="border-b border-[#eff0f4] px-5 py-4"><h2 className="text-sm font-bold">Notifications</h2><p className="mt-1 text-xs text-[#9a9dab]">{unreadCount} unread</p></div>
-              {loading ? <LoadingRows /> : notifications.length ? <ul className="divide-y divide-[#eff0f4]">{notifications.map((notification) => <li key={notification.id} className={`flex items-start gap-3 px-5 py-4 ${notification.readAt ? "" : "bg-[#fbfaff]"}`}><span className="mt-1 text-[#5b53d6]">{notification.readAt ? <Check size={15} /> : <Bell size={15} />}</span><div className="min-w-0 flex-1"><p className="text-sm font-semibold">{notification.title}</p><p className="mt-1 text-xs text-[#777b8c]">{notification.body}</p><p className="mt-1 text-[10px] text-[#9a9dab]">{new Date(notification.createdAt).toLocaleString()}</p></div>{!notification.readAt && <button onClick={() => void markNotificationRead(notification)} className="text-xs font-medium text-[#5149c8] hover:underline">Mark read</button>}</li>)}</ul> : <EmptyState text="You’re all caught up." /> }
+              <div className="flex items-center border-b border-[#eff0f4] px-5 py-4"><div className="mr-auto"><h2 className="text-sm font-bold">Notifications</h2><p className="mt-1 text-xs text-[#9a9dab]">{unreadCount} unread</p></div>{unreadCount > 0 && <button onClick={() => void markAllNotificationsRead()} className="text-xs font-semibold text-[#5149c8] hover:underline">Mark all read</button>}</div>
+              {loading ? <LoadingRows /> : notifications.length ? <ul className="divide-y divide-[#eff0f4]">{notifications.map((notification) => <li key={notification.id} className={`flex items-start gap-3 px-5 py-4 ${notification.readAt ? "" : "bg-[#fbfaff]"}`}><span className="mt-1 text-[#5b53d6]">{notification.readAt ? <Check size={15} /> : <Bell size={15} />}</span><button onClick={() => void openNotification(notification)} className="min-w-0 flex-1 text-left"><p className="text-sm font-semibold hover:text-[#5149c8]">{notification.title}</p><p className="mt-1 text-xs text-[#777b8c]">{notification.body}</p><p className="mt-1 text-[10px] text-[#9a9dab]">{new Date(notification.createdAt).toLocaleString()}</p></button>{!notification.readAt && <button onClick={() => void markNotificationRead(notification)} className="text-xs font-medium text-[#5149c8] hover:underline">Mark read</button>}</li>)}</ul> : <EmptyState text="You’re all caught up." /> }
             </section>
           )}
         </div>
@@ -827,16 +922,31 @@ export default function Home() {
           <p className="whitespace-pre-wrap text-sm leading-6 text-[#555969]">{selectedIncident.description}</p>
           <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-[#f8f8fb] p-3 text-xs"><div><dt className="text-[#9295a3]">Reporter</dt><dd className="mt-1 font-medium">{selectedIncident.requester.firstName} {selectedIncident.requester.lastName}</dd></div><div><dt className="text-[#9295a3]">Team / assignee</dt><dd className="mt-1 font-medium">{selectedIncident.team?.name ?? "No team"}{selectedIncident.assignee ? ` · ${selectedIncident.assignee.firstName} ${selectedIncident.assignee.lastName} · ${assignmentOptions.find((option) => option.id === selectedIncident.assignee?.id)?.openWorkload ?? "not eligible"} open incidents` : " · Unassigned"}</dd></div></dl>
           {selectedIncident.sla && <p className="mt-3 text-xs text-[#777b8c]">Resolution due {new Date(selectedIncident.sla.resolutionDueAt).toLocaleString()} {selectedIncident.sla.breached && <strong className="text-rose-600">· SLA breached</strong>}</p>}
-          {canUpdateIncidents && <form onSubmit={updateIncidentStatus} className="mt-5 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_2fr_auto]"><label className="text-xs font-semibold">Update status<select name="status" defaultValue={selectedIncident.status} className="form-input mt-1">{["NEW", "ACCEPTED", "IN_PROGRESS", "PENDING", "RESOLVED", "CLOSED", "CANCELLED"].map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}</select></label><label className="text-xs font-semibold">Resolution notes<textarea name="resolution" maxLength={5000} rows={2} className="form-input mt-1" placeholder="Required when resolving or closing" /></label><button disabled={loading} className="self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white">Save status</button></form>}
-          {canManageUsers && <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_auto]">
+          {isPendingAssignment && <section className="mt-5 rounded-lg border border-[#dcdaf8] bg-[#f8f7ff] p-3">
+            <h3 className="text-sm font-semibold">Respond to assignment</h3>
+            <p className="mt-1 text-xs text-[#777b8c]">Accept to begin work, or reject with a reason so an administrator can reassign it.</p>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="min-w-[220px] flex-1 text-xs font-semibold">Rejection reason<textarea value={assignmentResponseReason} onChange={(event) => setAssignmentResponseReason(event.target.value)} minLength={5} maxLength={2000} rows={2} className="form-input mt-1" placeholder="Required to reject" /></label>
+              <button type="button" disabled={loading} onClick={() => void respondToAssignment(true)} className="rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Accept assignment</button>
+              <button type="button" disabled={loading || assignmentResponseReason.trim().length < 5} onClick={() => void respondToAssignment(false)} className="rounded-lg border border-[#e3a8aa] px-3 py-2 text-xs font-semibold text-rose-700 disabled:opacity-50">Reject assignment</button>
+            </div>
+          </section>}
+          {canUpdateIncidentStatus && <form onSubmit={updateIncidentStatus} className="mt-5 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-2">
+            <label className="text-xs font-semibold">Update status<select name="status" value={incidentStatusDraft} onChange={(event) => setIncidentStatusDraft(event.target.value)} className="form-input mt-1">{statusOptions.map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}</select></label>
+            <label className="text-xs font-semibold">Reason{["PENDING", "CANCELLED"].includes(incidentStatusDraft) ? " (required)" : ""}<textarea name="reason" required={["PENDING", "CANCELLED"].includes(incidentStatusDraft)} minLength={5} maxLength={2000} rows={2} className="form-input mt-1" placeholder="Explain why this incident is pending or cancelled" /></label>
+            <label className="text-xs font-semibold sm:col-span-2">Resolution notes{incidentStatusDraft === "RESOLVED" ? " (required)" : ""}<textarea name="resolution" required={incidentStatusDraft === "RESOLVED"} minLength={5} maxLength={5000} rows={2} className="form-input mt-1" placeholder="Document the resolution" /></label>
+            <button disabled={loading || incidentStatusDraft === selectedIncident.status} className="justify-self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save status</button>
+          </form>}
+          {canManageUsers && ["NEW", "ACCEPTED", "PENDING"].includes(selectedIncident.status) && <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_auto]">
             <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); void loadAssignmentOptions(event.target.value); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-            <label className="text-xs font-semibold">Technician<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select></label>
+            <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select><span className="mt-1 block font-normal text-[#9a9dab]">Active technicians and faculty in the selected team, ordered by open workload.</span></label>
             <button disabled={loading} className="self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white">Save assignment</button>
           </form>}
+          {selectedIncident.assignmentHistory.length > 0 && <section className="mt-4 rounded-lg border border-[#eff0f4] p-3"><h3 className="text-xs font-bold">Assignment history</h3><ul className="mt-2 space-y-2">{selectedIncident.assignmentHistory.map((entry) => <li key={entry.id} className="text-xs text-[#777b8c]"><time className="mr-2 text-[#9a9dab]">{new Date(entry.assignedAt).toLocaleString()}</time><strong>{formatStatus(entry.state)}</strong>{entry.assignee ? ` · ${entry.assignee.firstName} ${entry.assignee.lastName}` : " · Unassigned"}{entry.team ? ` · ${entry.team.name}` : ""} · by {entry.actor.firstName} {entry.actor.lastName}{entry.rejectionReason ? ` — ${entry.rejectionReason}` : ""}</li>)}</ul></section>}
           <h3 className="mb-2 mt-5 text-sm font-bold">Comments</h3>
           <div className="max-h-52 space-y-3 overflow-y-auto">{selectedIncident.comments.map((comment) => <div key={comment.id} className="rounded-lg bg-[#f8f8fb] p-3"><div className="flex justify-between text-xs font-semibold">{comment.author.firstName} {comment.author.lastName}<time className="font-normal text-[#9a9dab]">{new Date(comment.createdAt).toLocaleString()}</time></div><p className="mt-2 whitespace-pre-wrap text-sm text-[#555969]">{comment.body}</p>{comment.isInternal && <span className="mt-2 inline-block text-[10px] font-semibold uppercase text-amber-700">Internal note</span>}</div>)}{!selectedIncident.comments.length && <p className="text-xs text-[#9a9dab]">No comments yet.</p>}</div>
           <form onSubmit={addComment} className="mt-4 space-y-2"><label className="sr-only" htmlFor="incident-comment">Add comment</label><textarea id="incident-comment" required minLength={1} maxLength={5000} name="body" rows={2} className="form-input" placeholder="Write an update..." />{canUpdateIncidents && <label className="flex items-center gap-2 text-xs text-[#777b8c]"><input type="checkbox" name="isInternal" /> Internal note (staff only)</label>}<button disabled={loading} className="rounded-lg border border-[#dedfeb] px-3 py-2 text-xs font-semibold text-[#5149c8]">Add comment</button></form>
-          <h3 className="mb-2 mt-5 text-sm font-bold">Activity</h3><div className="space-y-2">{selectedIncident.activities.map((activity) => <p key={activity.id} className="text-xs text-[#777b8c]"><time className="mr-2 text-[#9a9dab]">{new Date(activity.createdAt).toLocaleString()}</time>{formatStatus(activity.action)}{activity.details ? ` — ${activity.details}` : ""}</p>)}</div>
+          <h3 className="mb-2 mt-5 text-sm font-bold">Activity</h3><div className="space-y-2">{selectedIncident.activities.map((activity) => <p key={activity.id} className="text-xs text-[#777b8c]"><time className="mr-2 text-[#9a9dab]">{new Date(activity.createdAt).toLocaleString()}</time>{activity.actor && <strong>{activity.actor.firstName} {activity.actor.lastName} · </strong>}{formatStatus(activity.action)}{activity.details ? ` — ${activity.details}` : ""}</p>)}</div>
         </Modal>
       )}
 

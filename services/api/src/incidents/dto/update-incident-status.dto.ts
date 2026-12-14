@@ -10,4 +10,10 @@ export class UpdateIncidentStatusDto {
   @MinLength(5)
   @MaxLength(5000)
   resolution?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(5)
+  @MaxLength(2000)
+  reason?: string;
 }

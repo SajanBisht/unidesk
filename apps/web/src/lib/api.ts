@@ -129,11 +129,32 @@ export interface Asset {
   name: string;
   status: string;
   location: string | null;
+  serialNumber?: string | null;
+  purchaseDate?: string | null;
+  warrantyEnd?: string | null;
   category: { name: string };
   assignments: Array<{
     id: string;
-    assignee: { id: string; firstName: string; lastName: string };
+    assignee: {
+      id: string;
+      firstName: string;
+      lastName: string;
+      department?: { id: string; name: string } | null;
+    };
   }>;
+}
+
+export interface AssetCategory {
+  id: string;
+  name: string;
+  _count?: { assets: number };
+}
+
+export interface AdminAssetPage {
+  items: Asset[];
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface ServiceRequest {

@@ -5,12 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AssignmentState,
   IncidentStatus,
   Priority,
   Prisma,
   Role,
 } from '@prisma/client';
-import { AuthenticatedUser } from '../common/auth.decorator.js';
+import type { AuthenticatedUser } from '../common/auth.decorator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AddIncidentCommentDto } from './dto/add-incident-comment.dto.js';
 import { CreateIncidentDto } from './dto/create-incident.dto.js';
@@ -19,7 +20,10 @@ import { UpdateIncidentStatusDto } from './dto/update-incident-status.dto.js';
 
 const STAFF_ROLES = [Role.TECHNICIAN, Role.ADMINISTRATOR, Role.SUPER_ADMIN] as const;
 const REQUESTER_ROLES = [Role.STUDENT, Role.FACULTY] as const;
-const RESOLUTION_STATUSES = [IncidentStatus.RESOLVED, IncidentStatus.CLOSED] as const;
+const ADMIN_ROLES = [Role.ADMINISTRATOR, Role.SUPER_ADMIN] as const;
+const ASSIGNABLE_STATUSES = [IncidentStatus.NEW, IncidentStatus.ACCEPTED, IncidentStatus.PENDING] as const;
+const STAFF_STATUS_TARGETS = [IncidentStatus.IN_PROGRESS, IncidentStatus.PENDING, IncidentStatus.RESOLVED] as const;
+const RESOLUTION_STATUSES = [IncidentStatus.RESOLVED] as const;
 const OPEN_STATUSES = [
   IncidentStatus.NEW,
   IncidentStatus.ACCEPTED,
@@ -28,12 +32,12 @@ const OPEN_STATUSES = [
 ] as const;
 const STATUS_TRANSITIONS: Record<IncidentStatus, readonly IncidentStatus[]> = {
   [IncidentStatus.NEW]: [IncidentStatus.ACCEPTED, IncidentStatus.CANCELLED],
-  [IncidentStatus.ACCEPTED]: [IncidentStatus.NEW, IncidentStatus.IN_PROGRESS, IncidentStatus.PENDING, IncidentStatus.RESOLVED, IncidentStatus.CLOSED, IncidentStatus.CANCELLED],
-  [IncidentStatus.IN_PROGRESS]: [IncidentStatus.NEW, IncidentStatus.ACCEPTED, IncidentStatus.PENDING, IncidentStatus.RESOLVED, IncidentStatus.CLOSED, IncidentStatus.CANCELLED],
-  [IncidentStatus.PENDING]: [IncidentStatus.NEW, IncidentStatus.ACCEPTED, IncidentStatus.IN_PROGRESS, IncidentStatus.RESOLVED, IncidentStatus.CLOSED, IncidentStatus.CANCELLED],
+  [IncidentStatus.ACCEPTED]: [IncidentStatus.IN_PROGRESS, IncidentStatus.PENDING, IncidentStatus.RESOLVED, IncidentStatus.CANCELLED],
+  [IncidentStatus.IN_PROGRESS]: [IncidentStatus.PENDING, IncidentStatus.RESOLVED, IncidentStatus.CANCELLED],
+  [IncidentStatus.PENDING]: [IncidentStatus.IN_PROGRESS, IncidentStatus.RESOLVED, IncidentStatus.CANCELLED],
   [IncidentStatus.RESOLVED]: [IncidentStatus.IN_PROGRESS, IncidentStatus.CLOSED],
-  [IncidentStatus.CLOSED]: [IncidentStatus.IN_PROGRESS],
-  [IncidentStatus.CANCELLED]: [IncidentStatus.NEW],
+  [IncidentStatus.CLOSED]: [],
+  [IncidentStatus.CANCELLED]: [],
 };
 const INCIDENT_NUMBER_LOCK = 741902;
 
@@ -187,14 +191,32 @@ export class IncidentsService {
           },
         },
       });
+      await this.notifyAdministrators(tx, {
+        title: `New incident ${incident.number}`,
+        body: incident.title,
+        link: this.incidentLink(incident.id),
+      });
+      await tx.notification.create({
+        data: {
+          userId: reporter.id,
+          title: `Incident ${incident.number} submitted`,
+          body: incident.title,
+          link: this.incidentLink(incident.id),
+        },
+      });
       return incident;
     }, { maxWait: 5_000, timeout: 15_000 });
     return result;
   }
 
-  async findAll(user: AuthenticatedUser, query: ListIncidentsDto) {
+  async findAll(user: AuthenticatedUser, query: ListIncidentsDto, assignedOnly = false) {
     const conditions: Prisma.IncidentWhereInput[] = [];
-    if (REQUESTER_ROLES.includes(user.role as (typeof REQUESTER_ROLES)[number])) {
+    if (assignedOnly) {
+      if (user.role !== Role.TECHNICIAN && user.role !== Role.FACULTY) {
+        throw new ForbiddenException('You cannot view assigned incidents');
+      }
+      conditions.push({ assigneeId: user.sub });
+    } else if (REQUESTER_ROLES.includes(user.role as (typeof REQUESTER_ROLES)[number])) {
       conditions.push({ requesterId: user.sub });
     } else if (user.role === Role.TECHNICIAN) {
       conditions.push({
@@ -208,6 +230,7 @@ export class IncidentsService {
     if (query.status) conditions.push({ status: query.status });
     if (query.openOnly) conditions.push({ status: { notIn: [IncidentStatus.RESOLVED, IncidentStatus.CLOSED, IncidentStatus.CANCELLED] } });
     if (query.priority) conditions.push({ priority: query.priority });
+    if (query.categoryId) conditions.push({ categoryId: query.categoryId });
     if (query.createdFrom || query.createdTo) {
       conditions.push({ createdAt: { ...(query.createdFrom ? { gte: new Date(`${query.createdFrom}T00:00:00.000Z`) } : {}), ...(query.createdTo ? { lt: new Date(new Date(`${query.createdTo}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000) } : {}) } });
     }
@@ -245,8 +268,13 @@ export class IncidentsService {
           },
           assignee: { select: { id: true, firstName: true, lastName: true } },
           team: { select: { id: true, name: true } },
+          assignmentHistory: {
+            orderBy: { assignedAt: 'desc' },
+            take: 1,
+            select: { state: true, assignedAt: true, respondedAt: true, rejectionReason: true },
+          },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: { [query.sortBy ?? 'createdAt']: query.sortOrder ?? 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -265,6 +293,14 @@ export class IncidentsService {
         },
         assignee: { select: { id: true, firstName: true, lastName: true } },
         team: true,
+        assignmentHistory: {
+          include: {
+            assignee: { select: { id: true, firstName: true, lastName: true } },
+            actor: { select: { id: true, firstName: true, lastName: true, role: true } },
+            team: { select: { id: true, name: true } },
+          },
+          orderBy: { assignedAt: 'asc' },
+        },
         department: true,
         comments: {
           where: REQUESTER_ROLES.includes(user.role as (typeof REQUESTER_ROLES)[number])
@@ -281,30 +317,59 @@ export class IncidentsService {
     });
     if (!incident) throw new NotFoundException('Incident not found');
     await this.assertCanAccess(incident, user);
-    return incident;
+    const actorIds = [...new Set(incident.activities.flatMap((activity) => activity.actorId ? [activity.actorId] : []))];
+    const actors = actorIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, firstName: true, lastName: true, role: true },
+        })
+      : [];
+    const actorById = new Map(actors.map((actor) => [actor.id, actor]));
+    return {
+      ...incident,
+      activities: incident.activities.map((activity) => ({
+        ...activity,
+        actor: activity.actorId ? actorById.get(activity.actorId) ?? null : null,
+      })),
+    };
   }
 
   async updateStatus(id: string, user: AuthenticatedUser, input: UpdateIncidentStatusDto) {
-    const incident = await this.prisma.incident.findUnique({ where: { id } });
-    if (!incident) throw new NotFoundException('Incident not found');
-    await this.assertCanAccess(incident, user);
-
-    if (RESOLUTION_STATUSES.includes(input.status as (typeof RESOLUTION_STATUSES)[number]) && !input.resolution?.trim()) {
-      throw new BadRequestException('Resolution notes are required to resolve or close an incident');
-    }
-
     return this.prisma.$transaction(async (tx) => {
-      const current = await tx.incident.findUnique({ where: { id }, select: { status: true } });
-      if (!current) throw new NotFoundException('Incident not found');
-      if (!STATUS_TRANSITIONS[current.status].includes(input.status)) {
-        throw new BadRequestException(`Cannot change incident status from ${current.status} to ${input.status}`);
-      }
-      const changedAt = new Date();
-      const updated = await tx.incident.update({
+      const current = await tx.incident.findUnique({
         where: { id },
+        include: { assignmentHistory: { orderBy: { assignedAt: 'desc' }, take: 1 } },
+      });
+      if (!current) throw new NotFoundException('Incident not found');
+      const isAdmin = ADMIN_ROLES.includes(user.role as (typeof ADMIN_ROLES)[number]);
+      if (!isAdmin) {
+        const latestAssignment = current.assignmentHistory[0];
+        if (
+          (user.role !== Role.TECHNICIAN && user.role !== Role.FACULTY) ||
+          current.assigneeId !== user.sub ||
+          (latestAssignment
+            ? latestAssignment.state !== AssignmentState.ACCEPTED
+            : current.assigneeId !== user.sub)
+        ) {
+          throw new ForbiddenException('Only the staff member who accepted this assignment can update its status');
+        }
+        if (!STAFF_STATUS_TARGETS.includes(input.status as (typeof STAFF_STATUS_TARGETS)[number])) {
+          throw new ForbiddenException('Technical staff cannot close or cancel incidents');
+        }
+      }
+      if (!STATUS_TRANSITIONS[current.status].includes(input.status)) throw new BadRequestException(`Cannot change incident status from ${current.status} to ${input.status}`);
+      if (input.status === IncidentStatus.PENDING && !input.reason?.trim()) throw new BadRequestException('A reason is required when moving an incident to pending');
+      if (input.status === IncidentStatus.CANCELLED && !input.reason?.trim()) throw new BadRequestException('A reason is required when cancelling an incident');
+      if (RESOLUTION_STATUSES.includes(input.status as (typeof RESOLUTION_STATUSES)[number]) && !input.resolution?.trim()) throw new BadRequestException('Resolution notes are required to resolve an incident');
+      if (input.status === IncidentStatus.CLOSED && !isAdmin) throw new ForbiddenException('Only administrators can close incidents');
+      if (input.status === IncidentStatus.CANCELLED && !isAdmin) throw new ForbiddenException('Only administrators can cancel incidents');
+      if (current.status === IncidentStatus.RESOLVED && input.status === IncidentStatus.IN_PROGRESS && !isAdmin) throw new ForbiddenException('Only administrators can reopen resolved incidents');
+      const changedAt = new Date();
+      const updateResult = await tx.incident.updateMany({
+        where: { id, status: current.status },
         data: {
           status: input.status,
-          resolution: input.resolution?.trim(),
+          ...(input.resolution?.trim() ? { resolution: input.resolution.trim() } : {}),
           resolvedAt: RESOLUTION_STATUSES.includes(
             input.status as (typeof RESOLUTION_STATUSES)[number],
           )
@@ -312,6 +377,8 @@ export class IncidentsService {
             : input.status === IncidentStatus.IN_PROGRESS ? null : undefined,
         },
       });
+      if (updateResult.count !== 1) throw new BadRequestException('Incident status changed concurrently; reload and try again');
+      const updated = await tx.incident.findUnique({ where: { id } });
       const tracking = await tx.sLATracking.findUnique({
         where: { incidentId: id },
         select: { responseDueAt: true, respondedAt: true, resolutionDueAt: true, breached: true },
@@ -332,15 +399,15 @@ export class IncidentsService {
           incidentId: id,
           actorId: user.sub,
           action: `STATUS_${input.status}`,
-          details: `Status changed from ${current.status} to ${input.status}${input.resolution?.trim() ? ` — ${input.resolution.trim()}` : ''}`,
+          details: `Status changed from ${current.status} to ${input.status}${input.reason?.trim() ? ` — ${input.reason.trim()}` : ''}${input.resolution?.trim() ? ` — ${input.resolution.trim()}` : ''}`,
         },
       });
       await tx.notification.create({
         data: {
-          userId: incident.requesterId,
-          title: `Incident ${incident.number} updated`,
-          body: `Status changed to ${input.status.replaceAll('_', ' ').toLowerCase()}`,
-          link: `/incidents/${id}`,
+          userId: current.requesterId,
+          title: `Incident ${current.number} updated`,
+          body: `Status changed to ${input.status.replaceAll('_', ' ').toLowerCase()}.${input.reason?.trim() ? ` ${input.reason.trim()}` : ''}${input.resolution?.trim() ? ` ${input.resolution.trim()}` : ''}`,
+          link: this.incidentLink(id),
         },
       });
       await tx.auditLog.create({
@@ -349,9 +416,19 @@ export class IncidentsService {
           action: `INCIDENT_STATUS_${input.status}`,
           entityType: 'Incident',
           entityId: id,
-          metadata: { previousStatus: current.status, newStatus: input.status, resolution: input.resolution },
+          metadata: { previousStatus: current.status, newStatus: input.status, resolution: input.resolution, reason: input.reason },
         },
       });
+      if (
+        input.status === IncidentStatus.RESOLVED ||
+        (current.status === IncidentStatus.RESOLVED && input.status === IncidentStatus.IN_PROGRESS)
+      ) {
+        await this.notifyAdministrators(tx, {
+          title: input.status === IncidentStatus.RESOLVED ? `Incident ${current.number} resolved` : `Incident ${current.number} reopened`,
+          body: input.resolution?.trim() ?? input.reason?.trim() ?? current.title,
+          link: this.incidentLink(id),
+        });
+      }
       return updated;
     });
   }
@@ -361,61 +438,221 @@ export class IncidentsService {
     actor: AuthenticatedUser,
     input: { assigneeId?: string | null; teamId?: string | null; clearTeam?: boolean },
   ) {
+    if (!ADMIN_ROLES.includes(actor.role as (typeof ADMIN_ROLES)[number])) {
+      throw new ForbiddenException('Only administrators can change incident assignments');
+    }
     return this.prisma.$transaction(async (tx) => {
       const incident = await tx.incident.findUnique({
         where: { id },
-        select: { id: true, number: true, title: true, requesterId: true, assigneeId: true, teamId: true },
+        select: { id: true, number: true, title: true, status: true, requesterId: true, assigneeId: true, teamId: true },
       });
       if (!incident) throw new NotFoundException('Incident not found');
-      await this.assertCanAccess(incident, actor);
+      if (!ASSIGNABLE_STATUSES.includes(incident.status as (typeof ASSIGNABLE_STATUSES)[number])) {
+        throw new BadRequestException('Assignments cannot be changed after work has started');
+      }
       if (input.clearTeam && (input.teamId || input.assigneeId)) {
         throw new BadRequestException('A cleared team cannot have an assignee');
       }
       const teamId = input.clearTeam ? null : input.teamId ?? incident.teamId;
-      if (input.assigneeId && !teamId) throw new BadRequestException('A support team is required for technician assignment');
+      const assigneeId = Object.hasOwn(input, 'assigneeId')
+        ? input.assigneeId ?? null
+        : teamId === incident.teamId ? incident.assigneeId : null;
+      if (assigneeId && !teamId) throw new BadRequestException('A support team is required for technician assignment');
       if (teamId && !(await tx.supportTeam.findFirst({ where: { id: teamId, isActive: true }, select: { id: true } }))) {
         throw new BadRequestException('The selected support team is inactive or unavailable');
       }
-      if (input.assigneeId) {
+      if (assigneeId) {
         const membership = await tx.supportTeamMember.findFirst({
-          where: { teamId: teamId!, userId: input.assigneeId, isActive: true, user: { isActive: true, role: Role.TECHNICIAN } },
+          where: { teamId: teamId!, userId: assigneeId, isActive: true, user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } } },
         });
-        if (!membership) throw new BadRequestException('Assignee must be an active technician in the selected team');
+        if (!membership) throw new BadRequestException('Assignee must be an active technical staff member in the selected team');
       }
       const previousTeamId = incident.teamId;
       const previousAssigneeId = incident.assigneeId;
-      const result = await tx.incident.update({
-        where: { id },
-        data: { teamId: teamId ?? null, assigneeId: input.assigneeId ?? null },
+      if (previousTeamId === teamId && previousAssigneeId === assigneeId) return incident;
+      const updated = await tx.incident.updateMany({
+        where: { id, status: { in: [...ASSIGNABLE_STATUSES] } },
+        data: { teamId, assigneeId },
+      });
+      if (updated.count !== 1) throw new BadRequestException('Incident is no longer eligible for reassignment');
+      const team = teamId
+        ? await tx.supportTeam.findUnique({ where: { id: teamId }, select: { name: true } })
+        : null;
+      const assignee = assigneeId
+        ? await tx.user.findUnique({ where: { id: assigneeId }, select: { firstName: true, lastName: true } })
+        : null;
+      const state = assigneeId ? previousAssigneeId ? AssignmentState.REASSIGNED : AssignmentState.ASSIGNED : AssignmentState.UNASSIGNED;
+      await tx.incidentAssignmentHistory.create({
+        data: { incidentId: id, assigneeId, teamId, actorId: actor.sub, state },
       });
       await tx.incidentActivity.create({
         data: {
           incidentId: id,
           actorId: actor.sub,
-          action: input.assigneeId ? 'REASSIGNED' : 'ASSIGNMENT_CHANGED',
-          details: input.assigneeId
-            ? `Assigned to technician ${input.assigneeId} in team ${teamId}.`
-            : `Assignment removed${teamId ? `; support team set to ${teamId}` : ''}.`,
+          action: assigneeId ? previousAssigneeId ? 'REASSIGNED' : 'ASSIGNED' : 'UNASSIGNED',
+          details: assigneeId
+            ? `${previousAssigneeId ? 'Reassigned' : 'Assigned'} to ${assignee?.firstName ?? ''} ${assignee?.lastName ?? ''} in ${team?.name ?? 'the selected team'}.`
+            : `Assignment removed${team ? `; support team is ${team.name}` : ''}.`,
         },
       });
-      if (input.assigneeId) await tx.notification.create({ data: { userId: input.assigneeId, title: `Incident ${incident.number} assigned`, body: incident.title, link: `/incidents/${id}` } });
+      if (assigneeId) {
+        await tx.notification.create({
+          data: { userId: assigneeId, title: `Incident ${incident.number} assigned`, body: incident.title, link: this.incidentLink(id) },
+        });
+      }
+      if (previousAssigneeId && previousAssigneeId !== assigneeId && previousAssigneeId !== incident.requesterId) {
+        await tx.notification.create({
+          data: {
+            userId: previousAssigneeId,
+            title: `Incident ${incident.number} assignment changed`,
+            body: assigneeId ? `Reassigned to ${assignee?.firstName ?? ''} ${assignee?.lastName ?? ''}.` : 'The incident assignment was removed.',
+            link: this.incidentLink(id),
+          },
+        });
+      }
+      if (incident.requesterId !== assigneeId) {
+        await tx.notification.create({
+          data: {
+            userId: incident.requesterId,
+            title: `Incident ${incident.number} assignment updated`,
+            body: assigneeId ? `Assigned to ${assignee?.firstName ?? ''} ${assignee?.lastName ?? ''}.` : 'The incident is currently unassigned.',
+            link: this.incidentLink(id),
+          },
+        });
+      }
       await tx.auditLog.create({
         data: {
           actorId: actor.sub,
-          action: 'INCIDENT_ASSIGNMENT_CHANGED',
+          action: `INCIDENT_${state}`,
           entityType: 'Incident',
           entityId: id,
-          metadata: { previousAssigneeId, previousTeamId, assigneeId: input.assigneeId ?? null, teamId: teamId ?? null },
+          metadata: { previousAssigneeId, previousTeamId, assigneeId, teamId, state },
         },
       });
-      return result;
+      return tx.incident.findUnique({ where: { id } });
+    });
+  }
+
+  async respondToAssignment(id: string, user: AuthenticatedUser, accepted: boolean, reason?: string) {
+    if (user.role !== Role.TECHNICIAN && user.role !== Role.FACULTY) {
+      throw new ForbiddenException('Only assigned technical staff can respond to an assignment');
+    }
+    if (!accepted && !reason?.trim()) throw new BadRequestException('A reason is required to reject an assignment');
+    return this.prisma.$transaction(async (tx) => {
+      const incident = await tx.incident.findUnique({
+        where: { id },
+        include: { assignmentHistory: { orderBy: { assignedAt: 'desc' }, take: 1 } },
+      });
+      if (!incident) throw new NotFoundException('Incident not found');
+      if (incident.assigneeId !== user.sub) throw new ForbiddenException('This incident is no longer assigned to you');
+      if (!ASSIGNABLE_STATUSES.includes(incident.status as (typeof ASSIGNABLE_STATUSES)[number])) {
+        throw new BadRequestException('This incident assignment is no longer awaiting a response');
+      }
+      const latest = incident.assignmentHistory[0];
+      if (
+        !latest ||
+        latest.assigneeId !== user.sub ||
+        (latest.state !== AssignmentState.ASSIGNED && latest.state !== AssignmentState.REASSIGNED)
+      ) {
+        throw new BadRequestException('This incident assignment has already been answered');
+      }
+      const respondedAt = new Date();
+      const responseUpdate = await tx.incidentAssignmentHistory.updateMany({
+        where: { id: latest.id, state: { in: [AssignmentState.ASSIGNED, AssignmentState.REASSIGNED] } },
+        data: {
+          state: accepted ? AssignmentState.ACCEPTED : AssignmentState.REJECTED,
+          respondedAt,
+          rejectionReason: accepted ? null : reason!.trim(),
+        },
+      });
+      if (responseUpdate.count !== 1) throw new BadRequestException('Assignment was already answered');
+      const incidentUpdate = await tx.incident.updateMany({
+        where: { id, assigneeId: user.sub, status: { in: [...ASSIGNABLE_STATUSES] } },
+        data: {
+          ...(accepted && incident.status === IncidentStatus.NEW ? { status: IncidentStatus.ACCEPTED } : {}),
+          ...(!accepted ? { assigneeId: null } : {}),
+        },
+      });
+      if (incidentUpdate.count !== 1) throw new BadRequestException('Incident assignment changed concurrently; reload and try again');
+      const updatedIncident = await tx.incident.findUnique({ where: { id } });
+      if (accepted) {
+        const tracking = await tx.sLATracking.findUnique({
+          where: { incidentId: id },
+          select: { responseDueAt: true, respondedAt: true, breached: true },
+        });
+        if (tracking && !tracking.respondedAt) {
+          await tx.sLATracking.update({
+            where: { incidentId: id },
+            data: {
+              respondedAt,
+              ...(tracking.breached || respondedAt > tracking.responseDueAt ? { breached: true } : {}),
+            },
+          });
+        }
+      }
+      await tx.incidentActivity.create({
+        data: {
+          incidentId: id,
+          actorId: user.sub,
+          action: accepted ? 'ASSIGNMENT_ACCEPTED' : 'ASSIGNMENT_REJECTED',
+          details: accepted ? 'Assigned staff member accepted the assignment.' : `Assignment rejected: ${reason!.trim()}`,
+        },
+      });
+      await tx.notification.create({
+        data: {
+          userId: incident.requesterId,
+          title: accepted ? `Incident ${incident.number} accepted` : `Incident ${incident.number} awaiting reassignment`,
+          body: accepted ? 'The assigned staff member accepted the incident.' : `The assigned staff member rejected the incident: ${reason!.trim()}`,
+          link: this.incidentLink(id),
+        },
+      });
+      if (!accepted) {
+        await this.notifyAdministrators(tx, {
+          title: `Incident ${incident.number} assignment rejected`,
+          body: reason!.trim(),
+          link: this.incidentLink(id),
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          actorId: user.sub,
+          action: accepted ? 'INCIDENT_ASSIGNMENT_ACCEPTED' : 'INCIDENT_ASSIGNMENT_REJECTED',
+          entityType: 'Incident',
+          entityId: id,
+          metadata: { assigneeId: user.sub, respondedAt: respondedAt.toISOString(), rejectionReason: accepted ? null : reason!.trim() },
+        },
+      });
+      if (accepted && incident.status === IncidentStatus.NEW) {
+        await tx.incidentActivity.create({
+          data: {
+            incidentId: id,
+            actorId: user.sub,
+            action: 'STATUS_ACCEPTED',
+            details: `Status changed from ${IncidentStatus.NEW} to ${IncidentStatus.ACCEPTED}.`,
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: user.sub,
+            action: 'INCIDENT_STATUS_ACCEPTED',
+            entityType: 'Incident',
+            entityId: id,
+            metadata: {
+              previousStatus: IncidentStatus.NEW,
+              newStatus: IncidentStatus.ACCEPTED,
+              changedAt: respondedAt.toISOString(),
+            },
+          },
+        });
+      }
+      return updatedIncident;
     });
   }
 
   async assignmentOptions(teamId: string) {
     if (!teamId) throw new BadRequestException('A support team is required');
     const members = await this.prisma.supportTeamMember.findMany({
-      where: { teamId, isActive: true, team: { isActive: true }, user: { isActive: true, role: Role.TECHNICIAN } },
+      where: { teamId, isActive: true, team: { isActive: true }, user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } } },
       select: { user: { select: { id: true, firstName: true, lastName: true } } },
     });
     const workloads = await this.prisma.incident.groupBy({
@@ -427,6 +664,25 @@ export class IncidentsService {
     return members
       .map(({ user }) => ({ ...user, openWorkload: workloadByUser.get(user.id) ?? 0 }))
       .sort((left, right) => left.openWorkload - right.openWorkload || left.lastName.localeCompare(right.lastName));
+  }
+
+  private incidentLink(id: string) {
+    return `/?view=Incidents&incidentId=${encodeURIComponent(id)}`;
+  }
+
+  private async notifyAdministrators(
+    tx: Prisma.TransactionClient,
+    notification: { title: string; body: string; link: string },
+  ) {
+    const admins = await tx.user.findMany({
+      where: { role: { in: [...ADMIN_ROLES] }, isActive: true },
+      select: { id: true },
+    });
+    if (admins.length) {
+      await tx.notification.createMany({
+        data: admins.map(({ id }) => ({ userId: id, ...notification })),
+      });
+    }
   }
 
   async comment(id: string, user: AuthenticatedUser, input: AddIncidentCommentDto) {
@@ -462,7 +718,7 @@ export class IncidentsService {
             userId: incident.requesterId,
             title: `New update on ${incident.number}`,
             body: 'A support team member added a comment.',
-            link: `/incidents/${id}`,
+            link: this.incidentLink(id),
           },
         });
       }
@@ -482,10 +738,10 @@ export class IncidentsService {
     user: AuthenticatedUser,
   ) {
     if (REQUESTER_ROLES.includes(user.role as (typeof REQUESTER_ROLES)[number])) {
-      if (incident.requesterId !== user.sub) throw new ForbiddenException('You cannot access this incident');
-      return;
+      if (incident.requesterId === user.sub || (user.role === Role.FACULTY && incident.assigneeId === user.sub)) return;
+      throw new ForbiddenException('You cannot access this incident');
     }
-    if (user.role === Role.TECHNICIAN) {
+    if (user.role === Role.TECHNICIAN || user.role === Role.FACULTY) {
       const teamMember = incident.teamId
         ? await this.prisma.supportTeamMember.findFirst({
             where: { teamId: incident.teamId, userId: user.sub, isActive: true },

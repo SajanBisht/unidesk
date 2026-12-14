@@ -3,14 +3,270 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AssetStatus, Role } from '@prisma/client';
+import { AssetStatus, Prisma, Role } from '@prisma/client';
 import { AuthenticatedUser } from '../common/auth.decorator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AssignAssetDto } from './dto/assign-asset.dto.js';
+import { CreateAssetCategoryDto } from './dto/create-asset-category.dto.js';
+import { CreateAssetDto } from './dto/create-asset.dto.js';
+import { ListAssetsDto } from './dto/list-assets.dto.js';
+import { UpdateAssetDto } from './dto/update-asset.dto.js';
 
 @Injectable()
 export class AssetsService {
   constructor(private prisma: PrismaService) {}
+
+  findCategories() {
+    return this.prisma.assetCategory.findMany({
+      include: { _count: { select: { assets: true } } },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async createCategory(actor: AuthenticatedUser, input: CreateAssetCategoryDto) {
+    const name = input.name.trim();
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const category = await tx.assetCategory.create({ data: { name } });
+        await tx.auditLog.create({
+          data: {
+            actorId: actor.sub,
+            action: 'ASSET_CATEGORY_CREATED',
+            entityType: 'AssetCategory',
+            entityId: category.id,
+            metadata: { name },
+          },
+        });
+        return category;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new BadRequestException('Asset category name is already in use');
+      }
+      throw error;
+    }
+  }
+
+  async findAllForAdmin(query: ListAssetsDto) {
+    const where: Prisma.AssetWhereInput = {
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+      ...(query.location ? { location: { contains: query.location, mode: 'insensitive' } } : {}),
+      ...(query.departmentId
+        ? {
+            assignments: {
+              some: {
+                returnedAt: null,
+                assignee: { departmentId: query.departmentId },
+              },
+            },
+          }
+        : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { assetTag: { contains: query.search, mode: 'insensitive' } },
+              { name: { contains: query.search, mode: 'insensitive' } },
+              { serialNumber: { contains: query.search, mode: 'insensitive' } },
+              { category: { name: { contains: query.search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
+    };
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.asset.findMany({
+        where,
+        include: {
+          category: true,
+          assignments: {
+            where: { returnedAt: null },
+            include: {
+              assignee: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  department: { select: { id: true, name: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { assetTag: 'asc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      this.prisma.asset.count({ where }),
+    ]);
+    return { items, total, page: query.page, pageSize: query.pageSize };
+  }
+
+  async create(actor: AuthenticatedUser, input: CreateAssetDto) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const asset = await tx.asset.create({
+          data: {
+            assetTag: input.assetTag.trim(),
+            name: input.name.trim(),
+            categoryId: input.categoryId,
+            serialNumber: input.serialNumber?.trim() || null,
+            location: input.location?.trim() || null,
+            purchaseDate: input.purchaseDate ? new Date(input.purchaseDate) : null,
+            warrantyEnd: input.warrantyEnd ? new Date(input.warrantyEnd) : null,
+          },
+          include: { category: true },
+        });
+        await tx.assetHistory.create({
+          data: { assetId: asset.id, action: 'CREATED', details: 'Asset added to inventory.' },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: actor.sub,
+            action: 'ASSET_CREATED',
+            entityType: 'Asset',
+            entityId: asset.id,
+            metadata: { assetTag: asset.assetTag, name: asset.name },
+          },
+        });
+        return asset;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new BadRequestException('Asset tag or serial number is already in use');
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new BadRequestException('Asset category does not exist');
+      }
+      throw error;
+    }
+  }
+
+  async findOneForAdmin(id: string) {
+    const asset = await this.prisma.asset.findUnique({
+      where: { id },
+      include: {
+        category: true,
+        assignments: {
+          include: {
+            assignee: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+                role: true,
+                department: { select: { id: true, name: true } },
+              },
+            },
+          },
+          orderBy: { assignedAt: 'desc' },
+        },
+        histories: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+    if (!asset) throw new NotFoundException('Asset not found');
+    return asset;
+  }
+
+  async update(id: string, actor: AuthenticatedUser, input: UpdateAssetDto) {
+    const existing = await this.prisma.asset.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+    if (!existing) throw new NotFoundException('Asset not found');
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const asset = await tx.asset.update({
+          where: { id },
+          data: {
+            ...(input.assetTag !== undefined ? { assetTag: input.assetTag.trim() } : {}),
+            ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+            ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+            ...(input.serialNumber !== undefined
+              ? { serialNumber: input.serialNumber?.trim() || null }
+              : {}),
+            ...(input.location !== undefined
+              ? { location: input.location?.trim() || null }
+              : {}),
+            ...(input.purchaseDate !== undefined
+              ? { purchaseDate: input.purchaseDate ? new Date(input.purchaseDate) : null }
+              : {}),
+            ...(input.warrantyEnd !== undefined
+              ? { warrantyEnd: input.warrantyEnd ? new Date(input.warrantyEnd) : null }
+              : {}),
+          },
+          include: { category: true },
+        });
+        await tx.assetHistory.create({
+          data: { assetId: id, action: 'UPDATED', details: 'Asset details updated.' },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: actor.sub,
+            action: 'ASSET_UPDATED',
+            entityType: 'Asset',
+            entityId: id,
+            metadata: { changes: Object.keys(input) },
+          },
+        });
+        return asset;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new BadRequestException('Asset tag or serial number is already in use');
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new BadRequestException('Asset category does not exist');
+      }
+      throw error;
+    }
+  }
+
+  async updateStatus(id: string, actor: AuthenticatedUser, status: AssetStatus) {
+    const existing = await this.prisma.asset.findUnique({
+      where: { id },
+      select: { id: true, assetTag: true, status: true },
+    });
+    if (!existing) throw new NotFoundException('Asset not found');
+    if (status === AssetStatus.ASSIGNED) {
+      throw new BadRequestException('Assign the asset to a user to set it as assigned');
+    }
+    if (existing.status === AssetStatus.ASSIGNED) {
+      throw new BadRequestException('Return the active assignment before changing asset status');
+    }
+    if (
+      status === AssetStatus.AVAILABLE &&
+      (existing.status === AssetStatus.RETIRED || existing.status === AssetStatus.LOST)
+    ) {
+      throw new BadRequestException('Retired or lost assets cannot be made available');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.asset.updateMany({
+        where: { id, status: existing.status },
+        data: { status },
+      });
+      if (changed.count !== 1) {
+        throw new BadRequestException('Asset status changed before this update could be saved');
+      }
+      await tx.assetHistory.create({
+        data: {
+          assetId: id,
+          action: 'STATUS_CHANGED',
+          details: `${existing.status} → ${status}.`,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          action: 'ASSET_STATUS_CHANGED',
+          entityType: 'Asset',
+          entityId: id,
+          metadata: { from: existing.status, to: status },
+        },
+      });
+      return { id, status };
+    });
+  }
 
   findAll(user: AuthenticatedUser) {
     const where =

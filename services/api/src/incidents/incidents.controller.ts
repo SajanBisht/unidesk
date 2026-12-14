@@ -9,6 +9,7 @@ import { UpdateIncidentStatusDto } from './dto/update-incident-status.dto.js';
 import { AddIncidentCommentDto } from './dto/add-incident-comment.dto.js';
 import { AssignIncidentDto } from './dto/assign-incident.dto.js';
 import { AssignmentOptionsDto } from './dto/assignment-options.dto.js';
+import { RespondAssignmentDto } from './dto/respond-assignment.dto.js';
 
 @Controller('incidents')
 @UseGuards(JwtAuthGuard)
@@ -26,12 +27,23 @@ export class IncidentsController {
   @Get()
   findAll(@CurrentUser() user: AuthenticatedUser, @Query() query: ListIncidentsDto) { return this.incidents.findAll(user, query); }
 
-  @Get(':id')
-  findOne(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) { return this.incidents.findOne(id, user); }
+  @Get('assigned')
+  @Roles('TECHNICIAN', 'FACULTY')
+  findAssigned(@CurrentUser() user: AuthenticatedUser, @Query() query: ListIncidentsDto) {
+    return this.incidents.findAll(user, query, true);
+  }
 
-  @Patch(':id/status')
-  @Roles('TECHNICIAN','ADMINISTRATOR','SUPER_ADMIN')
-  status(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: UpdateIncidentStatusDto) { return this.incidents.updateStatus(id, user, body); }
+  @Post(':id/assignment/accept')
+  @Roles('TECHNICIAN', 'FACULTY')
+  acceptAssignment(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.incidents.respondToAssignment(id, user, true);
+  }
+
+  @Post(':id/assignment/reject')
+  @Roles('TECHNICIAN', 'FACULTY')
+  rejectAssignment(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: RespondAssignmentDto) {
+    return this.incidents.respondToAssignment(id, user, false, body.reason);
+  }
 
   @Get('assignment-options')
   @Roles('ADMINISTRATOR', 'SUPER_ADMIN')
@@ -39,8 +51,15 @@ export class IncidentsController {
     return this.incidents.assignmentOptions(query.teamId);
   }
 
+  @Get(':id')
+  findOne(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) { return this.incidents.findOne(id, user); }
+
+  @Patch(':id/status')
+  @Roles('TECHNICIAN', 'FACULTY', 'ADMINISTRATOR', 'SUPER_ADMIN')
+  status(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: UpdateIncidentStatusDto) { return this.incidents.updateStatus(id, user, body); }
+
   @Post(':id/assign')
-  @Roles('TECHNICIAN','ADMINISTRATOR','SUPER_ADMIN')
+  @Roles('ADMINISTRATOR','SUPER_ADMIN')
   assign(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: AssignIncidentDto) {
     return this.incidents.assign(id, user, body);
   }
