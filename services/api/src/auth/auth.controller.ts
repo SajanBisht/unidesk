@@ -3,6 +3,7 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service.js';
 import { JwtAuthGuard } from '../common/jwt.guard.js';
 import { AllowForcedPasswordChange, CurrentUser } from '../common/auth.decorator.js';
+import type { AuthenticatedUser } from '../common/auth.decorator.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
@@ -29,13 +30,13 @@ export class AuthController {
   @Get('me')
   @UseGuards(JwtAuthGuard)
   @AllowForcedPasswordChange()
-  me(@CurrentUser() user: any) { return this.auth.me(user.sub); }
+  me(@CurrentUser() user: AuthenticatedUser) { return this.auth.me(user.sub); }
 
   @Post('change-password')
   @UseGuards(JwtAuthGuard)
   @AllowForcedPasswordChange()
   changePassword(
-    @CurrentUser() user: any,
+    @CurrentUser() user: AuthenticatedUser,
     @Body() body: ChangePasswordDto,
   ) {
     if (body.newPassword !== body.confirmPassword) {

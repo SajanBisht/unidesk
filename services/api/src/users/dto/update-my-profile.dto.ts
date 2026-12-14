@@ -13,9 +13,4 @@ export class UpdateMyProfileDto {
   @MaxLength(80)
   lastName?: string;
 
-  @IsOptional()
-  @IsString()
-  @MinLength(1)
-  @MaxLength(80)
-  institutionalId?: string | null;
 }

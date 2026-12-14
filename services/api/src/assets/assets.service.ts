@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AssetStatus, Prisma, Role } from '@prisma/client';
-import { AuthenticatedUser } from '../common/auth.decorator.js';
+import type { AuthenticatedUser } from '../common/auth.decorator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AssignAssetDto } from './dto/assign-asset.dto.js';
 import { CreateAssetCategoryDto } from './dto/create-asset-category.dto.js';
@@ -169,15 +169,18 @@ export class AssetsService {
   }
 
   async update(id: string, actor: AuthenticatedUser, input: UpdateAssetDto) {
+    if (Object.keys(input).length === 0) {
+      throw new BadRequestException('Provide at least one asset field to update');
+    }
     const existing = await this.prisma.asset.findUnique({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, updatedAt: true },
     });
     if (!existing) throw new NotFoundException('Asset not found');
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const asset = await tx.asset.update({
-          where: { id },
+        const updated = await tx.asset.updateMany({
+          where: { id, updatedAt: existing.updatedAt },
           data: {
             ...(input.assetTag !== undefined ? { assetTag: input.assetTag.trim() } : {}),
             ...(input.name !== undefined ? { name: input.name.trim() } : {}),
@@ -195,6 +198,12 @@ export class AssetsService {
               ? { warrantyEnd: input.warrantyEnd ? new Date(input.warrantyEnd) : null }
               : {}),
           },
+        });
+        if (updated.count !== 1) {
+          throw new BadRequestException('Asset changed before this update could be saved. Reload and try again.');
+        }
+        const asset = await tx.asset.findUniqueOrThrow({
+          where: { id },
           include: { category: true },
         });
         await tx.assetHistory.create({
@@ -374,7 +383,7 @@ export class AssetsService {
           userId: input.assigneeId,
           title: 'Asset assigned to you',
           body: `${asset.assetTag}: ${asset.name}`,
-          link: `/assets/${id}`,
+          link: `/?view=Assets&assetId=${encodeURIComponent(id)}`,
         },
       });
       return assignment;
@@ -392,14 +401,20 @@ export class AssetsService {
       if (!active || asset.status !== AssetStatus.ASSIGNED) {
         throw new BadRequestException('Asset has no active assignment');
       }
-      await tx.assetAssignment.update({
-        where: { id: active.id },
+      const assignmentUpdate = await tx.assetAssignment.updateMany({
+        where: { id: active.id, returnedAt: null },
         data: { returnedAt: new Date() },
       });
-      await tx.asset.update({
-        where: { id },
+      if (assignmentUpdate.count !== 1) {
+        throw new BadRequestException('Asset assignment was already returned');
+      }
+      const assetUpdate = await tx.asset.updateMany({
+        where: { id, status: AssetStatus.ASSIGNED },
         data: { status: AssetStatus.AVAILABLE },
       });
+      if (assetUpdate.count !== 1) {
+        throw new BadRequestException('Asset status changed before it could be returned');
+      }
       await tx.assetHistory.create({
         data: {
           assetId: id,

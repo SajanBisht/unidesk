@@ -93,15 +93,25 @@ export class ServiceRequestsController {
       if (!approval) throw new NotFoundException('Approval not found for this request');
       if (approval.status !== ApprovalStatus.PENDING) throw new BadRequestException('This approval has already been decided');
       const status = body.approved ? RequestStatus.APPROVED : RequestStatus.REJECTED;
-      const request = await tx.serviceRequest.update({ where: { id }, data: { status } });
-      await tx.approval.update({
-        where: { requestId: id },
+      const approvalDecision = await tx.approval.updateMany({
+        where: { requestId: id, status: ApprovalStatus.PENDING },
         data: {
           status: body.approved ? ApprovalStatus.APPROVED : ApprovalStatus.REJECTED,
           approverId: user.sub,
           comments: body.comments?.trim(),
         },
       });
+      if (approvalDecision.count !== 1) {
+        throw new BadRequestException('This approval was already decided');
+      }
+      const requestUpdate = await tx.serviceRequest.updateMany({
+        where: { id, status: RequestStatus.SUBMITTED },
+        data: { status },
+      });
+      if (requestUpdate.count !== 1) {
+        throw new BadRequestException('Service request status changed before this decision could be saved');
+      }
+      const request = await tx.serviceRequest.findUniqueOrThrow({ where: { id } });
       await tx.notification.create({
         data: {
           userId: request.requesterId,

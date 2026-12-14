@@ -130,7 +130,7 @@ describe('UsersService account updates', () => {
     expect(tx.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'target-id' },
-        data: { firstName: 'New', lastName: 'Name', institutionalId: 'ID001' },
+        data: { firstName: 'New', lastName: 'Name' },
       }),
     );
     expect(tx.auditLog.create).toHaveBeenCalledWith(

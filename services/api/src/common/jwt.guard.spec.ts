@@ -35,9 +35,9 @@ describe('JwtAuthGuard password-version invalidation', () => {
     vi.restoreAllMocks();
   });
 
-  function executionContext() {
+  function executionContext(requestValue: { headers: { authorization?: string } } = request) {
     const context = new ExecutionContextHost(
-      [request],
+      [requestValue],
       class TestController {},
       () => undefined,
     );
@@ -57,6 +57,31 @@ describe('JwtAuthGuard password-version invalidation', () => {
     await expect(guard.canActivate(executionContext())).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
+  });
+
+  it('rejects requests without bearer credentials', async () => {
+    await expect(
+      guard.canActivate(executionContext({ headers: { authorization: undefined } })),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwt.verify).not.toHaveBeenCalled();
+  });
+
+  it('rejects expired bearer credentials without querying the account', async () => {
+    jwt.verify.mockImplementation(() => {
+      throw new Error('expired');
+    });
+
+    await expect(guard.canActivate(executionContext())).rejects.toThrow('Invalid or expired session');
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rejects tokens missing a valid password version', async () => {
+    jwt.verify.mockReturnValue({ sub: 'user-id' });
+
+    await expect(guard.canActivate(executionContext())).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('accepts a token with the current password version', async () => {

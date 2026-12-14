@@ -9,10 +9,13 @@ export const AllowForcedPasswordChange = () =>
   SetMetadata(ALLOW_FORCED_PASSWORD_CHANGE_KEY, true);
 export const AllowEmailVerification = () =>
   SetMetadata(ALLOW_EMAIL_VERIFICATION_KEY, true);
-export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionContext) => ctx.switchToHttp().getRequest().user);
-
 export interface AuthenticatedUser {
   sub: string;
   email: string;
   role: Role;
 }
+
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): AuthenticatedUser | undefined =>
+    ctx.switchToHttp().getRequest<{ user?: AuthenticatedUser }>().user,
+);

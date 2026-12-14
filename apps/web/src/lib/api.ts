@@ -23,27 +23,57 @@ export async function apiRequest<T>(
   }
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort(init.signal?.reason);
+  init.signal?.addEventListener('abort', abortFromCaller, { once: true });
+  if (init.signal?.aborted) abortFromCaller();
+  const timeout = setTimeout(() => controller.abort(new Error('Request timed out')), 30_000);
   let response: Response;
+  let responseText: string;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
       headers,
+      signal: controller.signal,
       cache: 'no-store',
     });
+    responseText = await response.text();
   } catch {
+    if (controller.signal.aborted && !init.signal?.aborted) {
+      throw new ApiError('The request timed out. Please try again.', 0);
+    }
+    if (init.signal?.aborted) {
+      throw new ApiError('The request was cancelled.', 0);
+    }
     throw new ApiError('Unable to reach UniDesk API. Check the backend connection.', 0);
+  } finally {
+    clearTimeout(timeout);
+    init.signal?.removeEventListener('abort', abortFromCaller);
   }
 
-  const payload: unknown = await response.json().catch(() => null);
+  let payload: unknown = null;
+  if (responseText.trim()) {
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      if (response.ok) {
+        throw new ApiError('UniDesk API returned an invalid response.', response.status);
+      }
+    }
+  }
   if (!response.ok) {
-    const message =
-      payload &&
-      typeof payload === 'object' &&
-      'message' in payload &&
-      typeof payload.message === 'string'
-        ? payload.message
+    const responseMessage = payload && typeof payload === 'object' && 'message' in payload
+      ? payload.message
+      : null;
+    const message = typeof responseMessage === 'string'
+      ? responseMessage
+      : Array.isArray(responseMessage) && responseMessage.every((part) => typeof part === 'string')
+        ? responseMessage.join('; ')
         : `Request failed (${response.status})`;
     throw new ApiError(message, response.status);
+  }
+  if (payload === null) {
+    throw new ApiError('UniDesk API returned an empty response.', response.status);
   }
   return payload as T;
 }
@@ -89,10 +119,29 @@ export interface Incident {
   status: string;
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   createdAt: string;
-  category: { name: string };
-  requester: { id: string; firstName: string; lastName: string; institutionalId?: string | null };
+  category?: { name: string } | null;
+  requester?: { id: string; firstName: string; lastName: string; institutionalId?: string | null } | null;
   assignee?: { id: string; firstName: string; lastName: string } | null;
   team?: { id: string; name: string } | null;
+  assignmentHistory?: IncidentAssignmentSummary[] | null;
+}
+
+export interface IncidentAssignmentSummary {
+  state: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | 'REASSIGNED' | 'UNASSIGNED';
+  assignedAt: string;
+  respondedAt: string | null;
+  rejectionReason: string | null;
+}
+
+export interface IncidentAssignmentHistory {
+  id: string;
+  state: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | 'REASSIGNED' | 'UNASSIGNED';
+  assignedAt: string;
+  respondedAt: string | null;
+  rejectionReason: string | null;
+  assignee: { id: string; firstName: string; lastName: string } | null;
+  actor: { id: string; firstName: string; lastName: string; role: User['role'] };
+  team: { id: string; name: string } | null;
 }
 
 export interface IncidentPage {

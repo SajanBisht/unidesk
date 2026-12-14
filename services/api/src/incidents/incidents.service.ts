@@ -222,7 +222,10 @@ export class IncidentsService {
       conditions.push({
         OR: [
           { assigneeId: user.sub },
-          { team: { members: { some: { userId: user.sub, isActive: true } } } },
+          {
+            assigneeId: null,
+            team: { members: { some: { userId: user.sub, isActive: true } } },
+          },
         ],
       });
     }
@@ -317,7 +320,12 @@ export class IncidentsService {
     });
     if (!incident) throw new NotFoundException('Incident not found');
     await this.assertCanAccess(incident, user);
-    const actorIds = [...new Set(incident.activities.flatMap((activity) => activity.actorId ? [activity.actorId] : []))];
+    const assignmentHistory = Array.isArray(incident.assignmentHistory)
+      ? incident.assignmentHistory
+      : [];
+    const comments = Array.isArray(incident.comments) ? incident.comments : [];
+    const activities = Array.isArray(incident.activities) ? incident.activities : [];
+    const actorIds = [...new Set(activities.flatMap((activity) => activity.actorId ? [activity.actorId] : []))];
     const actors = actorIds.length
       ? await this.prisma.user.findMany({
           where: { id: { in: actorIds } },
@@ -327,7 +335,9 @@ export class IncidentsService {
     const actorById = new Map(actors.map((actor) => [actor.id, actor]));
     return {
       ...incident,
-      activities: incident.activities.map((activity) => ({
+      assignmentHistory,
+      comments,
+      activities: activities.map((activity) => ({
         ...activity,
         actor: activity.actorId ? actorById.get(activity.actorId) ?? null : null,
       })),
@@ -343,7 +353,9 @@ export class IncidentsService {
       if (!current) throw new NotFoundException('Incident not found');
       const isAdmin = ADMIN_ROLES.includes(user.role as (typeof ADMIN_ROLES)[number]);
       if (!isAdmin) {
-        const latestAssignment = current.assignmentHistory[0];
+        const latestAssignment = Array.isArray(current.assignmentHistory)
+          ? current.assignmentHistory[0]
+          : undefined;
         if (
           (user.role !== Role.TECHNICIAN && user.role !== Role.FACULTY) ||
           current.assigneeId !== user.sub ||
@@ -461,9 +473,9 @@ export class IncidentsService {
       if (teamId && !(await tx.supportTeam.findFirst({ where: { id: teamId, isActive: true }, select: { id: true } }))) {
         throw new BadRequestException('The selected support team is inactive or unavailable');
       }
-      if (assigneeId) {
+      if (assigneeId && teamId) {
         const membership = await tx.supportTeamMember.findFirst({
-          where: { teamId: teamId!, userId: assigneeId, isActive: true, user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } } },
+          where: { teamId, userId: assigneeId, isActive: true, user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } } },
         });
         if (!membership) throw new BadRequestException('Assignee must be an active technical staff member in the selected team');
       }
@@ -471,7 +483,12 @@ export class IncidentsService {
       const previousAssigneeId = incident.assigneeId;
       if (previousTeamId === teamId && previousAssigneeId === assigneeId) return incident;
       const updated = await tx.incident.updateMany({
-        where: { id, status: { in: [...ASSIGNABLE_STATUSES] } },
+        where: {
+          id,
+          status: { in: [...ASSIGNABLE_STATUSES] },
+          assigneeId: incident.assigneeId,
+          teamId: incident.teamId,
+        },
         data: { teamId, assigneeId },
       });
       if (updated.count !== 1) throw new BadRequestException('Incident is no longer eligible for reassignment');
@@ -537,7 +554,8 @@ export class IncidentsService {
     if (user.role !== Role.TECHNICIAN && user.role !== Role.FACULTY) {
       throw new ForbiddenException('Only assigned technical staff can respond to an assignment');
     }
-    if (!accepted && !reason?.trim()) throw new BadRequestException('A reason is required to reject an assignment');
+    const rejectionReason = accepted ? '' : reason?.trim() ?? '';
+    if (!accepted && !rejectionReason) throw new BadRequestException('A reason is required to reject an assignment');
     return this.prisma.$transaction(async (tx) => {
       const incident = await tx.incident.findUnique({
         where: { id },
@@ -548,7 +566,9 @@ export class IncidentsService {
       if (!ASSIGNABLE_STATUSES.includes(incident.status as (typeof ASSIGNABLE_STATUSES)[number])) {
         throw new BadRequestException('This incident assignment is no longer awaiting a response');
       }
-      const latest = incident.assignmentHistory[0];
+      const latest = Array.isArray(incident.assignmentHistory)
+        ? incident.assignmentHistory[0]
+        : undefined;
       if (
         !latest ||
         latest.assigneeId !== user.sub ||
@@ -562,7 +582,7 @@ export class IncidentsService {
         data: {
           state: accepted ? AssignmentState.ACCEPTED : AssignmentState.REJECTED,
           respondedAt,
-          rejectionReason: accepted ? null : reason!.trim(),
+          rejectionReason: accepted ? null : rejectionReason,
         },
       });
       if (responseUpdate.count !== 1) throw new BadRequestException('Assignment was already answered');
@@ -595,21 +615,21 @@ export class IncidentsService {
           incidentId: id,
           actorId: user.sub,
           action: accepted ? 'ASSIGNMENT_ACCEPTED' : 'ASSIGNMENT_REJECTED',
-          details: accepted ? 'Assigned staff member accepted the assignment.' : `Assignment rejected: ${reason!.trim()}`,
+          details: accepted ? 'Assigned staff member accepted the assignment.' : `Assignment rejected: ${rejectionReason}`,
         },
       });
       await tx.notification.create({
         data: {
           userId: incident.requesterId,
           title: accepted ? `Incident ${incident.number} accepted` : `Incident ${incident.number} awaiting reassignment`,
-          body: accepted ? 'The assigned staff member accepted the incident.' : `The assigned staff member rejected the incident: ${reason!.trim()}`,
+          body: accepted ? 'The assigned staff member accepted the incident.' : `The assigned staff member rejected the incident: ${rejectionReason}`,
           link: this.incidentLink(id),
         },
       });
       if (!accepted) {
         await this.notifyAdministrators(tx, {
           title: `Incident ${incident.number} assignment rejected`,
-          body: reason!.trim(),
+          body: rejectionReason,
           link: this.incidentLink(id),
         });
       }
@@ -619,7 +639,7 @@ export class IncidentsService {
           action: accepted ? 'INCIDENT_ASSIGNMENT_ACCEPTED' : 'INCIDENT_ASSIGNMENT_REJECTED',
           entityType: 'Incident',
           entityId: id,
-          metadata: { assigneeId: user.sub, respondedAt: respondedAt.toISOString(), rejectionReason: accepted ? null : reason!.trim() },
+          metadata: { assigneeId: user.sub, respondedAt: respondedAt.toISOString(), rejectionReason: accepted ? null : rejectionReason },
         },
       });
       if (accepted && incident.status === IncidentStatus.NEW) {
@@ -742,6 +762,9 @@ export class IncidentsService {
       throw new ForbiddenException('You cannot access this incident');
     }
     if (user.role === Role.TECHNICIAN || user.role === Role.FACULTY) {
+      if (user.role === Role.TECHNICIAN && incident.assigneeId && incident.assigneeId !== user.sub) {
+        throw new ForbiddenException('You cannot access another technician’s assigned incident');
+      }
       const teamMember = incident.teamId
         ? await this.prisma.supportTeamMember.findFirst({
             where: { teamId: incident.teamId, userId: user.sub, isActive: true },

@@ -66,9 +66,6 @@ export class UsersService {
     const data: Prisma.UserUpdateInput = {
       ...(input.firstName !== undefined ? { firstName: input.firstName.trim() } : {}),
       ...(input.lastName !== undefined ? { lastName: input.lastName.trim() } : {}),
-      ...(input.institutionalId !== undefined
-        ? { institutionalId: input.institutionalId?.trim().toUpperCase() || null }
-        : {}),
     };
     if (Object.keys(data).length === 0) {
       throw new BadRequestException('Provide at least one profile field to update');
@@ -341,10 +338,12 @@ export class UsersService {
       throw new BadRequestException('Do not supply a password when using generated mode');
     }
 
-    const temporaryPassword =
-      input.passwordMethod === 'generated'
-        ? `${randomBytes(24).toString('base64url')}Aa1!`
-        : input.temporaryPassword!;
+    const temporaryPassword = input.passwordMethod === 'generated'
+      ? `${randomBytes(24).toString('base64url')}Aa1!`
+      : input.temporaryPassword;
+    if (!temporaryPassword) {
+      throw new BadRequestException('A temporary password is required');
+    }
     const passwordHash = await argon2.hash(temporaryPassword);
     const email = input.email.trim().toLowerCase();
     const institutionalId = input.institutionalId?.trim().toUpperCase() || null;

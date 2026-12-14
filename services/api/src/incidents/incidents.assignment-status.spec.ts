@@ -16,7 +16,37 @@ const technician: AuthenticatedUser = {
   role: Role.TECHNICIAN,
 };
 
+const student: AuthenticatedUser = {
+  sub: 'student-id',
+  email: 'student@university.edu',
+  role: Role.STUDENT,
+};
+
 describe('IncidentsService assignment and status management', () => {
+  it.each([undefined, null, []])('returns an empty history for legacy or history-free incidents (%s)', async (history) => {
+    const prisma = {
+      incident: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'incident-id',
+          requesterId: student.sub,
+          assigneeId: null,
+          teamId: null,
+          assignmentHistory: history,
+          comments: [],
+          activities: [],
+        }),
+      },
+      user: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const service = new IncidentsService(prisma as never);
+
+    const detail = await service.findOne('incident-id', student);
+
+    expect(detail.assignmentHistory).toEqual([]);
+    expect(detail.comments).toEqual([]);
+    expect(detail.activities).toEqual([]);
+  });
+
   it('rejects disallowed status transitions without writing records', async () => {
     const tx = {
       incident: {
@@ -287,5 +317,67 @@ describe('IncidentsService assignment and status management', () => {
     await expect(service.respondToAssignment('incident-id', technician, false, '   '))
       .rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects assignment responses from requesters before querying the database', async () => {
+    const prisma = { $transaction: vi.fn() };
+    const service = new IncidentsService(prisma as never);
+
+    await expect(service.respondToAssignment('incident-id', student, true))
+      .rejects.toThrow('Only assigned technical staff can respond to an assignment');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses reassignment after work has started', async () => {
+    const tx = {
+      incident: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'incident-id',
+          status: IncidentStatus.IN_PROGRESS,
+          requesterId: 'reporter-id',
+          assigneeId: 'technician-id',
+          teamId: 'team-id',
+        }),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx)),
+    };
+    const service = new IncidentsService(prisma as never);
+
+    await expect(service.assign('incident-id', admin, { assigneeId: 'other-tech' }))
+      .rejects.toThrow('Assignments cannot be changed after work has started');
+  });
+
+  it('does not expose another technician’s assigned work through list or detail APIs', async () => {
+    const assignedToOther = {
+      id: 'incident-id',
+      requesterId: 'student-id',
+      assigneeId: 'other-technician-id',
+      teamId: 'team-id',
+    };
+    const prisma = {
+      incident: {
+        findMany: vi.fn().mockResolvedValue([]),
+        count: vi.fn().mockResolvedValue(0),
+        findUnique: vi.fn().mockResolvedValue(assignedToOther),
+      },
+      supportTeamMember: { findFirst: vi.fn() },
+      $transaction: vi.fn(async (queries: Promise<unknown>[]) => Promise.all(queries)),
+    };
+    const service = new IncidentsService(prisma as never);
+
+    await service.findAll(technician, {} as never);
+    const query = prisma.incident.findMany.mock.calls[0]?.[0] as {
+      where: { AND: Array<{ OR: Array<Record<string, unknown>> }> };
+    };
+    expect(query.where.AND[0]?.OR).toEqual([
+      { assigneeId: technician.sub },
+      { assigneeId: null, team: { members: { some: { userId: technician.sub, isActive: true } } } },
+    ]);
+
+    await expect(service.findOne('incident-id', technician))
+      .rejects.toThrow('You cannot access another technician’s assigned incident');
+    expect(prisma.supportTeamMember.findFirst).not.toHaveBeenCalled();
   });
 });
