@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+:root { --background: #f6f7fb; --foreground: #171a24; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-geist), Arial, sans-serif; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible { outline: 2px solid #5b53d6; outline-offset: 2px; }
+.form-input { display: block; width: 100%; margin-top: .375rem; border: 1px solid #e1e3eb; border-radius: .5rem; background: white; padding: .625rem .75rem; font-size: .875rem; font-weight: 400; outline: none; }
+.form-input:focus { border-color: #7770dc; box-shadow: 0 0 0 2px rgb(119 112 220 / 15%); }
+.form-input::placeholder { color: #a1a4b1; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #d8dae3; border-radius: 99px; }
+
+:where([data-theme="dark"]) body { background: #1b1e26; color: #ececf2; }
+:where([data-theme="dark"]) [class*="bg-white"],
+:where([data-theme="dark"]) [class*="bg-[#f"],
+:where([data-theme="dark"]) [class*="bg-[#f7f8fc]"],
+:where([data-theme="dark"]) [class*="bg-[#f6f7fb]"],
+:where([data-theme="dark"]) [class*="bg-[#f8f8fb]"],
+:where([data-theme="dark"]) [class*="bg-[#fafbfc]"],
+:where([data-theme="dark"]) [class*="bg-[#fbfaff]"] { background-color: #252933 !important; }
+:where([data-theme="dark"]) [class*="bg-[#eff0f5]"],
+:where([data-theme="dark"]) [class*="bg-[#eff0f4]"],
+:where([data-theme="dark"]) [class*="bg-[#f1f2f5]"],
+:where([data-theme="dark"]) [class*="bg-slate-100"] { background-color: #303541 !important; }
+:where([data-theme="dark"]) [class*="text-[#171a24]"],
+:where([data-theme="dark"]) [class*="text-[#242633]"],
+:where([data-theme="dark"]) [class*="text-[#343746]"],
+:where([data-theme="dark"]) [class*="text-[#555969]"] { color: #ececf2 !important; }
+:where([data-theme="dark"]) [class*="text-[#858999]"],
+:where([data-theme="dark"]) [class*="text-[#777b8c]"],
+:where([data-theme="dark"]) [class*="text-[#9a9dab]"],
+:where([data-theme="dark"]) [class*="text-[#9295a3]"] { color: #aeb3c0 !important; }
+:where([data-theme="dark"]) [class*="border-[#e8e9ef]"],
+:where([data-theme="dark"]) [class*="border-[#eff0f4]"],
+:where([data-theme="dark"]) [class*="border-[#eaebf0]"],
+:where([data-theme="dark"]) [class*="border-[#e5e6ed]"],
+:where([data-theme="dark"]) [class*="border-[#e1e3eb]"] { border-color: #3a404d !important; }
+:where([data-theme="dark"]) input,
+:where([data-theme="dark"]) select,
+:where([data-theme="dark"]) textarea,
+:where([data-theme="dark"]) .form-input { background-color: #20242d; color: #ececf2; border-color: #424957; }
+:where([data-theme="dark"]) .form-input::placeholder { color: #8d94a3; }
+:where([data-theme="dark"]) .recharts-default-tooltip { background-color: #303541 !important; border: 1px solid #444c5b !important; color: #ececf2 !important; }
+:where([data-theme="dark"]) .recharts-tooltip-label,
+:where([data-theme="dark"]) .recharts-tooltip-item { color: #ececf2 !important; }
+:where([data-theme="dark"]) [class*="hover:bg-[#f7"],
+:where([data-theme="dark"]) [class*="hover:bg-[#efeffd]"]:hover { background-color: #303541 !important; }
+
+@media (prefers-color-scheme: dark) {
+  :where([data-theme="system"]) body { background: #1b1e26; color: #ececf2; }
+  :where([data-theme="system"]) [class*="bg-white"],
+  :where([data-theme="system"]) [class*="bg-[#f"],
+  :where([data-theme="system"]) [class*="bg-[#f7f8fc]"],
+  :where([data-theme="system"]) [class*="bg-[#f6f7fb]"],
+  :where([data-theme="system"]) [class*="bg-[#f8f8fb]"],
+  :where([data-theme="system"]) [class*="bg-[#fafbfc]"],
+  :where([data-theme="system"]) [class*="bg-[#fbfaff]"] { background-color: #252933 !important; }
+  :where([data-theme="system"]) [class*="bg-[#eff0f5]"],
+  :where([data-theme="system"]) [class*="bg-[#eff0f4]"],
+  :where([data-theme="system"]) [class*="bg-[#f1f2f5]"],
+  :where([data-theme="system"]) [class*="bg-slate-100"] { background-color: #303541 !important; }
+  :where([data-theme="system"]) [class*="text-[#171a24]"],
+  :where([data-theme="system"]) [class*="text-[#242633]"],
+  :where([data-theme="system"]) [class*="text-[#343746]"],
+  :where([data-theme="system"]) [class*="text-[#555969]"] { color: #ececf2 !important; }
+  :where([data-theme="system"]) [class*="text-[#858999]"],
+  :where([data-theme="system"]) [class*="text-[#777b8c]"],
+  :where([data-theme="system"]) [class*="text-[#9a9dab]"],
+  :where([data-theme="system"]) [class*="text-[#9295a3]"] { color: #aeb3c0 !important; }
+  :where([data-theme="system"]) [class*="border-[#e8e9ef]"],
+  :where([data-theme="system"]) [class*="border-[#eff0f4]"],
+  :where([data-theme="system"]) [class*="border-[#eaebf0]"],
+  :where([data-theme="system"]) [class*="border-[#e5e6ed]"],
+  :where([data-theme="system"]) [class*="border-[#e1e3eb]"] { border-color: #3a404d !important; }
+  :where([data-theme="system"]) input,
+  :where([data-theme="system"]) select,
+  :where([data-theme="system"]) textarea,
+  :where([data-theme="system"]) .form-input { background-color: #20242d; color: #ececf2; border-color: #424957; }
+  :where([data-theme="system"]) .form-input::placeholder { color: #8d94a3; }
+  :where([data-theme="system"]) .recharts-default-tooltip { background-color: #303541 !important; border: 1px solid #444c5b !important; color: #ececf2 !important; }
+  :where([data-theme="system"]) .recharts-tooltip-label,
+  :where([data-theme="system"]) .recharts-tooltip-item { color: #ececf2 !important; }
+}

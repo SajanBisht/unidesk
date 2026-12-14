@@ -1,0 +1,366 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  STUDENT
+  FACULTY
+  TECHNICIAN
+  ADMINISTRATOR
+  SUPER_ADMIN
+}
+enum IncidentStatus {
+  NEW
+  ACCEPTED
+  IN_PROGRESS
+  PENDING
+  RESOLVED
+  CLOSED
+  CANCELLED
+}
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+enum RequestStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  IN_PROGRESS
+  FULFILLED
+  CANCELLED
+}
+enum AssetStatus {
+  AVAILABLE
+  ASSIGNED
+  MAINTENANCE
+  RETIRED
+  LOST
+}
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum DepartmentType {
+  ACADEMIC
+  IT
+  ADMINISTRATIVE
+}
+
+model Department {
+  id String @id @default(uuid())
+  name String @unique
+  code String @unique
+  type DepartmentType @default(ACADEMIC)
+  isActive Boolean @default(true)
+  users User[]
+  incidents Incident[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model User {
+  id String @id @default(uuid())
+  email String @unique
+  pendingEmail String? @unique
+  institutionalId String? @unique
+  passwordHash String
+  firstName String
+  lastName String
+  role Role @default(STUDENT)
+  passwordVersion Int @default(0)
+  mustChangePassword Boolean @default(false)
+  emailVerifiedAt DateTime?
+  lastLoginAt DateTime?
+  departmentId String?
+  department Department? @relation(fields: [departmentId], references: [id])
+  ledSupportTeams SupportTeam[] @relation("SupportTeamLead")
+  isActive Boolean @default(true)
+  incidents Incident[] @relation("IncidentRequester")
+  assignedIncidents Incident[] @relation("IncidentAssignee")
+  comments IncidentComment[]
+  teamMemberships SupportTeamMember[]
+  assetAssignments AssetAssignment[]
+  notifications Notification[]
+  auditLogs AuditLog[]
+  refreshTokens RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  emailVerificationTokens EmailVerificationToken[]
+  serviceRequests ServiceRequest[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([role, isActive])
+}
+
+model RefreshToken {
+  id String @id @default(uuid())
+  tokenHash String @unique
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+}
+
+model PasswordResetToken {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String @unique
+  expiresAt DateTime
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId, expiresAt])
+}
+
+model EmailVerificationToken {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email String
+  tokenHash String @unique
+  expiresAt DateTime
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId, expiresAt])
+}
+
+model SupportTeam {
+  id String @id @default(uuid())
+  name String @unique
+  description String?
+  isActive Boolean @default(true)
+  leadId String?
+  lead User? @relation("SupportTeamLead", fields: [leadId], references: [id], onDelete: SetNull)
+  members SupportTeamMember[]
+  incidents Incident[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model SupportTeamMember {
+  id String @id @default(uuid())
+  teamId String
+  team SupportTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role String @default("MEMBER")
+  isActive Boolean @default(true)
+  @@unique([teamId, userId])
+}
+
+model IncidentCategory {
+  id String @id @default(uuid())
+  name String @unique
+  description String?
+  defaultTeamId String?
+  incidents Incident[]
+}
+
+model Incident {
+  id String @id @default(uuid())
+  number String @unique
+  title String
+  description String
+  status IncidentStatus @default(NEW)
+  priority Priority @default(MEDIUM)
+  impact Int @default(2)
+  urgency Int @default(2)
+  categoryId String
+  category IncidentCategory @relation(fields: [categoryId], references: [id])
+  requesterId String
+  requester User @relation("IncidentRequester", fields: [requesterId], references: [id])
+  submittedById String?
+  reporterInstitutionalId String?
+  reporterDepartmentId String?
+  reporterRole String?
+  departmentId String?
+  department Department? @relation(fields: [departmentId], references: [id])
+  assigneeId String?
+  assignee User? @relation("IncidentAssignee", fields: [assigneeId], references: [id])
+  teamId String?
+  team SupportTeam? @relation(fields: [teamId], references: [id])
+  resolution String?
+  comments IncidentComment[]
+  attachments IncidentAttachment[]
+  activities IncidentActivity[]
+  sla SLATracking?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  resolvedAt DateTime?
+  @@index([requesterId, status])
+  @@index([assigneeId, status])
+  @@index([teamId, status])
+}
+
+model IncidentComment {
+  id String @id @default(uuid())
+  incidentId String
+  incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  authorId String
+  author User @relation(fields: [authorId], references: [id])
+  body String
+  isInternal Boolean @default(false)
+  createdAt DateTime @default(now())
+}
+
+model IncidentAttachment {
+  id String @id @default(uuid())
+  incidentId String
+  incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  filename String
+  mimeType String
+  storageKey String
+  sizeBytes Int
+  createdAt DateTime @default(now())
+}
+
+model IncidentActivity {
+  id String @id @default(uuid())
+  incidentId String
+  incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  actorId String?
+  action String
+  details String?
+  createdAt DateTime @default(now())
+  @@index([incidentId, createdAt])
+}
+
+model ServiceCatalogItem {
+  id String @id @default(uuid())
+  name String
+  description String?
+  category String
+  requiresApproval Boolean @default(false)
+  active Boolean @default(true)
+  requests ServiceRequest[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ServiceRequest {
+  id String @id @default(uuid())
+  number String @unique
+  itemId String
+  item ServiceCatalogItem @relation(fields: [itemId], references: [id])
+  requesterId String
+  requester User @relation(fields: [requesterId], references: [id])
+  status RequestStatus @default(SUBMITTED)
+  details Json @default("{}")
+  approval Approval?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([requesterId, status])
+}
+
+model Approval {
+  id String @id @default(uuid())
+  requestId String @unique
+  request ServiceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  approverId String?
+  status ApprovalStatus @default(PENDING)
+  comments String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AssetCategory {
+  id String @id @default(uuid())
+  name String @unique
+  assets Asset[]
+}
+
+model Asset {
+  id String @id @default(uuid())
+  assetTag String @unique
+  name String
+  categoryId String
+  category AssetCategory @relation(fields: [categoryId], references: [id])
+  serialNumber String? @unique
+  status AssetStatus @default(AVAILABLE)
+  location String?
+  purchaseDate DateTime?
+  warrantyEnd DateTime?
+  assignments AssetAssignment[]
+  histories AssetHistory[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([status])
+}
+
+model AssetAssignment {
+  id String @id @default(uuid())
+  assetId String
+  asset Asset @relation(fields: [assetId], references: [id])
+  assigneeId String
+  assignee User @relation(fields: [assigneeId], references: [id])
+  assignedAt DateTime @default(now())
+  returnedAt DateTime?
+  notes String?
+  @@index([assigneeId, returnedAt])
+}
+
+model AssetHistory {
+  id String @id @default(uuid())
+  assetId String
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  action String
+  details String?
+  createdAt DateTime @default(now())
+}
+
+model SLAPolicy {
+  id String @id @default(uuid())
+  name String @unique
+  priority Priority
+  responseMinutes Int
+  resolutionMinutes Int
+  active Boolean @default(true)
+  trackings SLATracking[]
+}
+
+model SLATracking {
+  id String @id @default(uuid())
+  incidentId String @unique
+  incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  policyId String
+  policy SLAPolicy @relation(fields: [policyId], references: [id])
+  responseDueAt DateTime
+  resolutionDueAt DateTime
+  respondedAt DateTime?
+  breached Boolean @default(false)
+  createdAt DateTime @default(now())
+}
+
+model Notification {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title String
+  body String
+  link String?
+  readAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId, readAt])
+}
+
+model AuditLog {
+  id String @id @default(uuid())
+  actorId String?
+  actor User? @relation(fields: [actorId], references: [id])
+  action String
+  entityType String
+  entityId String?
+  metadata Json?
+  createdAt DateTime @default(now())
+  @@index([entityType, entityId])
+}
