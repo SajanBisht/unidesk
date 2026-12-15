@@ -127,6 +127,45 @@ export default function AdminAssetsPage() {
     }
   }
 
+  async function updateCategory(category: AssetCategory) {
+    const name = window.prompt("Rename asset category", category.name)?.trim();
+    if (!name || name === category.name) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const updated = await apiRequest<AssetCategory>(`/assets/admin/categories/${category.id}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      });
+      setCategories((rows) => rows.map((row) => row.id === updated.id ? { ...row, ...updated } : row).sort((a, b) => a.name.localeCompare(b.name)));
+      setNotice("Asset category updated.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update category.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteCategory(category: AssetCategory) {
+    if (!window.confirm(`Delete asset category “${category.name}”?`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/assets/admin/categories/${category.id}`, token, { method: "DELETE" });
+      setCategories((rows) => rows.filter((row) => row.id !== category.id));
+      if (categoryId === category.id) setCategoryId("");
+      setNotice("Asset category deleted.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to delete category.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20));
   return (
     <div>
@@ -152,6 +191,7 @@ export default function AdminAssetsPage() {
           <label className="min-w-[220px] flex-1 text-xs font-semibold">New asset category<input required name="categoryName" minLength={2} maxLength={80} className="form-input" /></label>
           <button disabled={saving} className="h-10 rounded-lg border border-[#e5e6ed] px-4 text-xs font-semibold text-[#5149c8] disabled:opacity-50">Add category</button>
         </form>
+        {categories.length > 0 && <div className="mt-4 border-t border-[#eff0f4] pt-4"><h4 className="mb-2 text-xs font-bold text-[#555969]">Manage categories</h4><div className="flex flex-wrap gap-2">{categories.map((category) => <div key={category.id} className="flex items-center gap-2 rounded-lg border border-[#e7e8ef] bg-[#fafbfc] px-2 py-1.5"><span className="text-xs font-medium">{category.name}<span className="ml-1 text-[10px] text-[#9a9dab]">({category._count?.assets ?? 0})</span></span><button type="button" disabled={saving} onClick={() => void updateCategory(category)} className="rounded px-1.5 py-1 text-[11px] font-semibold text-[#5149c8] hover:bg-[#efeffd] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]">Rename</button><button type="button" disabled={saving || Boolean(category._count?.assets)} onClick={() => void deleteCategory(category)} title={category._count?.assets ? "Category contains assets and cannot be deleted" : "Delete category"} className="rounded px-1.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">Delete</button></div>)}</div></div>}
       </section>
       <section className="overflow-hidden rounded-xl border border-[#e8e9ef] bg-white">
         <form onSubmit={submitSearch} className="flex flex-wrap items-center gap-2 border-b border-[#eff0f4] p-4">

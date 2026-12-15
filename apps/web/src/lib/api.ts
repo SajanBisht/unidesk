@@ -123,6 +123,7 @@ export interface Incident {
   requester?: { id: string; firstName: string; lastName: string; institutionalId?: string | null } | null;
   assignee?: { id: string; firstName: string; lastName: string } | null;
   team?: { id: string; name: string } | null;
+  department?: { id: string; name: string } | null;
   assignmentHistory?: IncidentAssignmentSummary[] | null;
 }
 
@@ -139,6 +140,9 @@ export interface IncidentAssignmentHistory {
   assignedAt: string;
   respondedAt: string | null;
   rejectionReason: string | null;
+  reason?: string | null;
+  previousAssigneeId?: string | null;
+  previousTeamId?: string | null;
   assignee: { id: string; firstName: string; lastName: string } | null;
   actor: { id: string; firstName: string; lastName: string; role: User['role'] };
   team: { id: string; name: string } | null;

@@ -83,7 +83,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     <AdminSessionContext.Provider value={session}>
       <div className="min-h-screen bg-[#f7f8fc] text-[#171a24]">
         <aside className="fixed inset-y-0 left-0 z-30 hidden w-[232px] flex-col border-r border-[#e8e9ef] bg-white md:flex">
-          <Link href="/admin" className="flex h-[72px] items-center gap-3 border-b border-[#eff0f4] px-5">
+          <Link href="/admin" aria-label="Go to UniDesk administrator dashboard" className="flex h-[72px] items-center gap-3 border-b border-[#eff0f4] px-5 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6] hover:bg-[#fafbfc]">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#5b53d6] text-white"><LayoutDashboard size={19} /></span>
             <span><strong className="block text-sm">UniDesk Admin</strong><span className="text-[10px] text-[#9a9dab]">Administration</span></span>
           </Link>

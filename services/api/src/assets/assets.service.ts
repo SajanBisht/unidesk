@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,6 +12,7 @@ import { CreateAssetCategoryDto } from './dto/create-asset-category.dto.js';
 import { CreateAssetDto } from './dto/create-asset.dto.js';
 import { ListAssetsDto } from './dto/list-assets.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
+import { UpdateAssetCategoryDto } from './dto/update-asset-category.dto.js';
 
 @Injectable()
 export class AssetsService {
@@ -45,6 +47,56 @@ export class AssetsService {
       }
       throw error;
     }
+  }
+
+  async updateCategory(id: string, actor: AuthenticatedUser, input: UpdateAssetCategoryDto) {
+    const name = input.name.trim();
+    const existing = await this.prisma.assetCategory.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Asset category not found');
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const category = await tx.assetCategory.update({ where: { id }, data: { name } });
+        await tx.auditLog.create({
+          data: {
+            actorId: actor.sub,
+            action: 'ASSET_CATEGORY_UPDATED',
+            entityType: 'AssetCategory',
+            entityId: id,
+            metadata: { previousName: existing.name, name },
+          },
+        });
+        return category;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('Asset category name is already in use');
+      }
+      throw error;
+    }
+  }
+
+  async deleteCategory(id: string, actor: AuthenticatedUser) {
+    const category = await this.prisma.assetCategory.findUnique({
+      where: { id },
+      include: { _count: { select: { assets: true } } },
+    });
+    if (!category) throw new NotFoundException('Asset category not found');
+    if (category._count.assets > 0) {
+      throw new ConflictException(`Asset category is in use by ${category._count.assets} asset${category._count.assets === 1 ? '' : 's'}`);
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.assetCategory.delete({ where: { id } });
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          action: 'ASSET_CATEGORY_DELETED',
+          entityType: 'AssetCategory',
+          entityId: id,
+          metadata: { name: category.name },
+        },
+      });
+    });
+    return { message: 'Asset category deleted successfully.' };
   }
 
   async findAllForAdmin(query: ListAssetsDto) {

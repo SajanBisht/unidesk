@@ -13,6 +13,8 @@ describe('AssetsController administrator routes', () => {
     const methods: Array<keyof AssetsController> = [
       'findCategories',
       'createCategory',
+      'updateCategory',
+      'deleteCategory',
       'findAllForAdmin',
       'create',
       'findOneForAdmin',

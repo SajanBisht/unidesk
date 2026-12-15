@@ -344,6 +344,30 @@ export class IncidentsService {
     };
   }
 
+  async assignmentHistory(id: string, user: AuthenticatedUser) {
+    const incident = await this.prisma.incident.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        requesterId: true,
+        assigneeId: true,
+        teamId: true,
+        team: { select: { members: { select: { userId: true, isActive: true } } } },
+        assignmentHistory: {
+          include: {
+            assignee: { select: { id: true, firstName: true, lastName: true } },
+            actor: { select: { id: true, firstName: true, lastName: true, role: true } },
+            team: { select: { id: true, name: true } },
+          },
+          orderBy: { assignedAt: 'asc' },
+        },
+      },
+    });
+    if (!incident) throw new NotFoundException('Incident not found');
+    await this.assertCanAccess(incident, user);
+    return Array.isArray(incident.assignmentHistory) ? incident.assignmentHistory : [];
+  }
+
   async updateStatus(id: string, user: AuthenticatedUser, input: UpdateIncidentStatusDto) {
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.incident.findUnique({
@@ -448,7 +472,7 @@ export class IncidentsService {
   async assign(
     id: string,
     actor: AuthenticatedUser,
-    input: { assigneeId?: string | null; teamId?: string | null; clearTeam?: boolean },
+    input: { assigneeId?: string | null; teamId?: string | null; clearTeam?: boolean; reason?: string },
   ) {
     if (!ADMIN_ROLES.includes(actor.role as (typeof ADMIN_ROLES)[number])) {
       throw new ForbiddenException('Only administrators can change incident assignments');
@@ -500,7 +524,16 @@ export class IncidentsService {
         : null;
       const state = assigneeId ? previousAssigneeId ? AssignmentState.REASSIGNED : AssignmentState.ASSIGNED : AssignmentState.UNASSIGNED;
       await tx.incidentAssignmentHistory.create({
-        data: { incidentId: id, assigneeId, teamId, actorId: actor.sub, state },
+        data: {
+          incidentId: id,
+          assigneeId,
+          teamId,
+          actorId: actor.sub,
+          state,
+          reason: input.reason?.trim() || null,
+          previousAssigneeId: previousAssigneeId,
+          previousTeamId: previousTeamId,
+        },
       });
       await tx.incidentActivity.create({
         data: {
@@ -669,11 +702,19 @@ export class IncidentsService {
     });
   }
 
-  async assignmentOptions(teamId: string) {
-    if (!teamId) throw new BadRequestException('A support team is required');
+  async assignmentOptions(teamId?: string, departmentId?: string) {
+    if (!teamId && !departmentId) throw new BadRequestException('A support team or department is required');
     const members = await this.prisma.supportTeamMember.findMany({
-      where: { teamId, isActive: true, team: { isActive: true }, user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } } },
-      select: { user: { select: { id: true, firstName: true, lastName: true } } },
+      where: {
+        isActive: true,
+        team: { isActive: true, ...(teamId ? { id: teamId } : {}) },
+        user: {
+          isActive: true,
+          role: { in: [Role.TECHNICIAN, Role.FACULTY] },
+          ...(departmentId ? { departmentId } : {}),
+        },
+      },
+      select: { user: { select: { id: true, firstName: true, lastName: true, department: { select: { id: true, name: true } } } } },
     });
     const workloads = await this.prisma.incident.groupBy({
       by: ['assigneeId'],

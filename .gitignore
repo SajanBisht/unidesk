@@ -20,3 +20,12 @@ coverage/
 *.pem
 npm-debug.log*
 .vercel/
+
+# IDEs and editors
+.idea/
+.vscode/
+*.sublime-workspace
+
+# PowerPoint presentations
+*.ppt
+*.pptx

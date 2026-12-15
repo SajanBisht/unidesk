@@ -1,4 +1,4 @@
-import { IsBoolean, IsOptional, IsUUID } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export class AssignIncidentDto {
   @IsOptional()
@@ -12,4 +12,9 @@ export class AssignIncidentDto {
   @IsOptional()
   @IsBoolean()
   clearTeam?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  reason?: string;
 }

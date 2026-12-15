@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -18,6 +19,7 @@ import { CreateAssetDto } from './dto/create-asset.dto.js';
 import { ListAssetsDto } from './dto/list-assets.dto.js';
 import { UpdateAssetDto } from './dto/update-asset.dto.js';
 import { UpdateAssetStatusDto } from './dto/update-asset-status.dto.js';
+import { UpdateAssetCategoryDto } from './dto/update-asset-category.dto.js';
 import { AssetsService } from './assets.service.js';
 
 @Controller('assets')
@@ -38,6 +40,25 @@ export class AssetsController {
     @Body() body: CreateAssetCategoryDto,
   ) {
     return this.assets.createCategory(actor, body);
+  }
+
+  @Patch('admin/categories/:id')
+  @Roles('ADMINISTRATOR', 'SUPER_ADMIN')
+  updateCategory(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() body: UpdateAssetCategoryDto,
+  ) {
+    return this.assets.updateCategory(id, actor, body);
+  }
+
+  @Delete('admin/categories/:id')
+  @Roles('ADMINISTRATOR', 'SUPER_ADMIN')
+  deleteCategory(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.assets.deleteCategory(id, actor);
   }
 
   @Get('admin')

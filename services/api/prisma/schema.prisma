@@ -225,6 +225,9 @@ model IncidentAssignmentHistory {
   actor User @relation("IncidentAssignmentActor", fields: [actorId], references: [id])
   state AssignmentState
   rejectionReason String?
+  reason String?
+  previousAssigneeId String?
+  previousTeamId String?
   assignedAt DateTime @default(now())
   respondedAt DateTime?
   @@index([incidentId, assignedAt])

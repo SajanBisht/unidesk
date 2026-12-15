@@ -167,6 +167,7 @@ export default function Home() {
   const [assignmentTeamId, setAssignmentTeamId] = useState("");
   const [assignmentTechnicianId, setAssignmentTechnicianId] = useState("");
   const [assignmentResponseReason, setAssignmentResponseReason] = useState("");
+  const [assignmentReason, setAssignmentReason] = useState("");
   const [incidentStatusDraft, setIncidentStatusDraft] = useState("");
 
   const canManageUsers = user?.role === "ADMINISTRATOR" || user?.role === "SUPER_ADMIN";
@@ -230,6 +231,22 @@ export default function Home() {
     },
     [router, signOut],
   );
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    const refreshNotifications = () => {
+      void apiRequest<Notification[]>("/notifications", token)
+        .then((rows) => { if (active) setNotifications(rows); })
+        .catch(() => undefined);
+    };
+    refreshNotifications();
+    const interval = window.setInterval(refreshNotifications, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [token]);
 
   useEffect(() => {
     if (!token) {
@@ -343,6 +360,7 @@ export default function Home() {
       });
       setIncidentStatusDraft(incident.status);
       setAssignmentResponseReason("");
+      setAssignmentReason("");
       setAssignmentTeamId(incident.team?.id ?? "");
       setAssignmentTechnicianId(incident.assignee?.id ?? "");
       if (canManageUsers) {
@@ -350,6 +368,8 @@ export default function Home() {
         setSupportTeams(teams.filter((team) => team.isActive));
         if (incident.team?.id) {
           setAssignmentOptions(await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?teamId=${incident.team.id}`, token));
+        } else if (incident.department?.id) {
+          setAssignmentOptions(await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?departmentId=${incident.department.id}`, token));
         } else {
           setAssignmentOptions([]);
         }
@@ -376,13 +396,15 @@ export default function Home() {
   }, [active, requests]);
 
   async function loadAssignmentOptions(teamId: string) {
-    if (!token || !teamId) {
+    if (!token || (!teamId && !selectedIncident?.department?.id)) {
       setAssignmentOptions([]);
       setAssignmentTechnicianId("");
       return;
     }
     try {
-      const options = await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?teamId=${teamId}`, token);
+      const departmentId = selectedIncident?.department?.id;
+      const query = departmentId && !teamId ? `departmentId=${departmentId}` : `teamId=${teamId}`;
+      const options = await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?${query}`, token);
       setAssignmentOptions(options);
       setAssignmentTechnicianId(options[0]?.id ?? "");
     } catch (cause) {
@@ -402,6 +424,7 @@ export default function Home() {
           teamId: assignmentTeamId || undefined,
           assigneeId: assignmentTechnicianId || null,
           clearTeam: !assignmentTeamId,
+          reason: assignmentReason.trim() || undefined,
         }),
       });
       await openIncident(selectedIncident.id);
@@ -748,8 +771,10 @@ export default function Home() {
       {mobile && <button aria-label="Close navigation" className="fixed inset-0 z-40 bg-black/30 md:hidden" onClick={() => setMobile(false)} />}
       <aside className={`fixed inset-y-0 left-0 z-50 flex w-[232px] flex-col border-r border-[#e8e9ef] bg-white transition-transform md:translate-x-0 ${mobile ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="flex h-[72px] items-center px-6">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#5b53d6] text-white shadow-[0_6px_18px_rgba(91,83,214,.25)]"><LifeBuoy size={20} /></span>
-          <span className="ml-3 text-[21px] font-bold tracking-tight">UniDesk</span>
+          <Link href="/" onClick={() => chooseView("Overview")} aria-label="Go to UniDesk overview" className="flex items-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#5b53d6]">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#5b53d6] text-white shadow-[0_6px_18px_rgba(91,83,214,.25)]"><LifeBuoy size={20} /></span>
+            <span className="ml-3 text-[21px] font-bold tracking-tight">UniDesk</span>
+          </Link>
           <button aria-label="Close navigation" className="ml-auto md:hidden" onClick={() => setMobile(false)}><X size={18} /></button>
         </div>
         <nav className="flex-1 px-3 pt-3" aria-label="Main navigation">
@@ -946,9 +971,10 @@ export default function Home() {
             <label className="text-xs font-semibold sm:col-span-2">Resolution notes{incidentStatusDraft === "RESOLVED" ? " (required)" : ""}<textarea name="resolution" required={incidentStatusDraft === "RESOLVED"} minLength={5} maxLength={5000} rows={2} className="form-input mt-1" placeholder="Document the resolution" /></label>
             <button disabled={loading || incidentStatusDraft === selectedIncident.status} className="justify-self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save status</button>
           </form>}
-          {canManageUsers && ["NEW", "ACCEPTED", "PENDING"].includes(selectedIncident.status) && <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_auto]">
+          {canManageUsers && ["NEW", "ACCEPTED", "PENDING"].includes(selectedIncident.status) &&           <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_1fr_auto]">
             <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); void loadAssignmentOptions(event.target.value); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
             <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select><span className="mt-1 block font-normal text-[#9a9dab]">Active technicians and faculty in the selected team, ordered by open workload.</span></label>
+            <label className="text-xs font-semibold">Assignment note<textarea value={assignmentReason} onChange={(event) => setAssignmentReason(event.target.value)} maxLength={2000} rows={2} className="form-input mt-1" placeholder="Optional reason or handoff note" /></label>
             <button disabled={loading} className="self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white">Save assignment</button>
           </form>}
           <section className="mt-4 rounded-lg border border-[#eff0f4] p-3"><h3 className="text-xs font-bold">Assignment history</h3>{assignmentHistory.length ? <ul className="mt-2 space-y-2">{assignmentHistory.map((entry) => <li key={entry.id} className="text-xs text-[#777b8c]"><time className="mr-2 text-[#9a9dab]">{formatTimestamp(entry.assignedAt)}</time><strong>{formatStatus(entry.state)}</strong>{entry.assignee ? ` · ${entry.assignee.firstName} ${entry.assignee.lastName}` : " · Unassigned"}{entry.team ? ` · ${entry.team.name}` : ""} · by {entry.actor.firstName} {entry.actor.lastName}{entry.rejectionReason ? ` — ${entry.rejectionReason}` : ""}</li>)}</ul> : <p className="mt-2 text-xs text-[#9a9dab]">No assignment history available yet.</p>}</section>

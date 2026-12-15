@@ -48,7 +48,7 @@ export class IncidentsController {
   @Get('assignment-options')
   @Roles('ADMINISTRATOR', 'SUPER_ADMIN')
   assignmentOptions(@Query() query: AssignmentOptionsDto) {
-    return this.incidents.assignmentOptions(query.teamId);
+    return this.incidents.assignmentOptions(query.teamId, query.departmentId);
   }
 
   @Get(':id')
@@ -62,6 +62,17 @@ export class IncidentsController {
   @Roles('ADMINISTRATOR','SUPER_ADMIN')
   assign(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: AssignIncidentDto) {
     return this.incidents.assign(id, user, body);
+  }
+
+  @Post(':id/unassign')
+  @Roles('ADMINISTRATOR','SUPER_ADMIN')
+  unassign(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Body() body: AssignIncidentDto) {
+    return this.incidents.assign(id, user, { clearTeam: true, assigneeId: null, reason: body.reason });
+  }
+
+  @Get(':id/assignment-history')
+  assignmentHistory(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.incidents.assignmentHistory(id, user);
   }
 
   @Post(':id/comments')

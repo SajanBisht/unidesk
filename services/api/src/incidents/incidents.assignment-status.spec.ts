@@ -144,9 +144,8 @@ describe('IncidentsService assignment and status management', () => {
     expect(suggestions[0]).toEqual(expect.objectContaining({ id: 'available-tech', openWorkload: 1 }));
     expect(prisma.supportTeamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
-        teamId: 'team-id',
         isActive: true,
-        team: { isActive: true },
+        team: { id: 'team-id', isActive: true },
         user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } },
       }),
     }));
