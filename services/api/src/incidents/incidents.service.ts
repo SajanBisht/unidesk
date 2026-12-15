@@ -704,26 +704,67 @@ export class IncidentsService {
 
   async assignmentOptions(teamId?: string, departmentId?: string) {
     if (!teamId && !departmentId) throw new BadRequestException('A support team or department is required');
-    const members = await this.prisma.supportTeamMember.findMany({
-      where: {
-        isActive: true,
-        team: { isActive: true, ...(teamId ? { id: teamId } : {}) },
-        user: {
+    const eligibleUserWhere: Prisma.UserWhereInput = {
+      isActive: true,
+      role: { in: [Role.TECHNICIAN, Role.FACULTY] },
+      ...(departmentId ? { departmentId } : {}),
+    };
+    let eligibleMembers: Array<{
+      id: string;
+      firstName: string;
+      lastName: string;
+      department: { id: string; name: string } | null;
+    }>;
+    if (teamId) {
+      const team = await this.prisma.supportTeam.findUnique({
+        where: { id: teamId },
+        select: {
           isActive: true,
-          role: { in: [Role.TECHNICIAN, Role.FACULTY] },
-          ...(departmentId ? { departmentId } : {}),
+          members: {
+            where: { isActive: true, user: eligibleUserWhere },
+            select: {
+              user: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  department: { select: { id: true, name: true } },
+                },
+              },
+            },
+          },
         },
-      },
-      select: { user: { select: { id: true, firstName: true, lastName: true, department: { select: { id: true, name: true } } } } },
-    });
+      });
+      if (!team || !team.isActive) throw new NotFoundException('Active support team not found');
+      eligibleMembers = team.members.map(({ user }) => user);
+    } else {
+      const members = await this.prisma.supportTeamMember.findMany({
+          where: {
+            isActive: true,
+            team: { isActive: true },
+            user: eligibleUserWhere,
+          },
+          select: {
+            user: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                department: { select: { id: true, name: true } },
+              },
+            },
+          },
+        });
+      eligibleMembers = members.map(({ user }) => user);
+    }
     const workloads = await this.prisma.incident.groupBy({
       by: ['assigneeId'],
-      where: { assigneeId: { in: members.map(({ user }) => user.id) }, status: { in: [...OPEN_STATUSES] } },
+      where: { assigneeId: { in: eligibleMembers.map(({ id }) => id) }, status: { in: [...OPEN_STATUSES] } },
       _count: { _all: true },
     });
     const workloadByUser = new Map(workloads.map((row) => [row.assigneeId, row._count._all]));
-    return members
-      .map(({ user }) => ({ ...user, openWorkload: workloadByUser.get(user.id) ?? 0 }))
+    return eligibleMembers
+      .map((member) => ({ ...member, openWorkload: workloadByUser.get(member.id) ?? 0 }))
       .sort((left, right) => left.openWorkload - right.openWorkload || left.lastName.localeCompare(right.lastName));
   }
 
