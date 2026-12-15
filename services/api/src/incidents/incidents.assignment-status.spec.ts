@@ -122,14 +122,15 @@ describe('IncidentsService assignment and status management', () => {
     }));
   });
 
-  it('ranks eligible team technicians by active open workload', async () => {
+  it('shows every active team membership and disables ineligible accounts', async () => {
     const prisma = {
       supportTeam: {
         findUnique: vi.fn().mockResolvedValue({
           isActive: true,
           members: [
-            { user: { id: 'busy-tech', firstName: 'Alex', lastName: 'Busy', department: null } },
-            { user: { id: 'available-tech', firstName: 'Sam', lastName: 'Available', department: null } },
+            { user: { id: 'busy-tech', firstName: 'Alex', lastName: 'Busy', role: Role.TECHNICIAN, isActive: true, department: null } },
+            { user: { id: 'available-tech', firstName: 'Sam', lastName: 'Available', role: Role.TECHNICIAN, isActive: true, department: null } },
+            { user: { id: 'inactive-tech', firstName: 'Taylor', lastName: 'Inactive', role: Role.TECHNICIAN, isActive: false, department: null } },
           ],
         }),
       },
@@ -142,20 +143,29 @@ describe('IncidentsService assignment and status management', () => {
     };
     const service = new IncidentsService(prisma as never);
 
-    const suggestions = await service.assignmentOptions('team-id');
+    const suggestions = await service.assignmentOptions('team-id', 'incident-department-id');
 
-    expect(suggestions[0]).toEqual(expect.objectContaining({ id: 'available-tech', openWorkload: 1 }));
-    expect(suggestions).toHaveLength(2);
+    expect(suggestions[0]).toEqual(expect.objectContaining({
+      id: 'available-tech',
+      openWorkload: 1,
+      isAssignable: true,
+    }));
+    expect(suggestions).toHaveLength(3);
+    expect(suggestions.find(({ id }) => id === 'inactive-tech')).toEqual(expect.objectContaining({
+      isAssignable: false,
+      unavailableReason: 'Account is inactive',
+    }));
     expect(prisma.supportTeam.findUnique).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'team-id' },
       select: expect.objectContaining({
+        isActive: true,
         members: expect.objectContaining({
-          where: {
-            isActive: true,
-            user: { isActive: true, role: { in: [Role.TECHNICIAN, Role.FACULTY] } },
-          },
+          where: { isActive: true },
         }),
       }),
+    }));
+    expect(prisma.incident.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ assigneeId: { in: ['busy-tech', 'available-tech'] } }),
     }));
   });
 

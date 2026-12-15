@@ -46,6 +46,14 @@ const categoryData = [
 
 const demoUsers = [
   {
+    email: 'superadmin@unidesk.edu',
+    institutionalId: 'EMP000001',
+    firstName: 'Morgan',
+    lastName: 'Lee',
+    role: Role.SUPER_ADMIN,
+    departmentCode: 'ADMIN',
+  },
+  {
     email: 'admin@unidesk.edu',
     institutionalId: 'EMP000002',
     firstName: 'Alex',
@@ -99,6 +107,14 @@ const demoUsers = [
   role: Role;
   departmentCode: string;
 }>;
+
+const technicianTeamAssignments = [
+  { email: 'tech1@unidesk.edu', team: 'Network Operations', isLead: true },
+  { email: 'tech2@unidesk.edu', team: 'Hardware Support', isLead: true },
+  { email: 'tech3@unidesk.edu', team: 'Software Support', isLead: true },
+  { email: 'tech4@unidesk.edu', team: 'Infrastructure Support', isLead: true },
+  { email: 'tech5@unidesk.edu', team: 'Infrastructure Support', isLead: false },
+] as const;
 
 const assetCategoryNames = [
   'Laptops',
@@ -257,30 +273,48 @@ async function seed() {
   const superAdmin = users.get('superadmin@unidesk.edu');
   if (!superAdmin) throw new Error('Missing seeded super administrator');
 
-  const technicians = Array.from({ length: 5 }, (_, index) => {
-    const technician = users.get(`tech${index + 1}@unidesk.edu`);
-    if (!technician) throw new Error(`Missing seeded technician ${index + 1}`);
-    return technician;
+  const seededTechnicianIds = technicianTeamAssignments.map((assignment) => {
+    const technician = users.get(assignment.email);
+    if (!technician)
+      throw new Error(`Missing seeded technician ${assignment.email}`);
+    return technician.id;
+  });
+  await prisma.supportTeamMember.updateMany({
+    where: {
+      userId: { in: seededTechnicianIds },
+      teamId: { in: [...teams.values()].map(({ id }) => id) },
+    },
+    data: { isActive: false },
   });
 
-  for (let index = 0; index < technicians.length; index += 1) {
-    const team = teams.get(teamNames[index % teamNames.length]);
-    const technician = technicians[index];
+  const techniciansByTeam = new Map<string, Array<{ id: string }>>();
+  for (const assignment of technicianTeamAssignments) {
+    const team = teams.get(assignment.team);
+    const technician = users.get(assignment.email);
     if (!team)
-      throw new Error(
-        `Missing seeded team ${teamNames[index % teamNames.length]}`,
-      );
+      throw new Error(`Missing seeded team ${assignment.team}`);
+    if (!technician)
+      throw new Error(`Missing seeded technician ${assignment.email}`);
 
     await prisma.supportTeamMember.upsert({
       where: { teamId_userId: { teamId: team.id, userId: technician.id } },
       create: {
         teamId: team.id,
         userId: technician.id,
-        role: index === 0 ? 'LEAD' : 'MEMBER',
+        role: assignment.isLead ? 'LEAD' : 'MEMBER',
         isActive: true,
       },
-      update: { role: index === 0 ? 'LEAD' : 'MEMBER', isActive: true },
+      update: { role: assignment.isLead ? 'LEAD' : 'MEMBER', isActive: true },
     });
+    if (assignment.isLead) {
+      await prisma.supportTeam.update({
+        where: { id: team.id },
+        data: { leadId: technician.id },
+      });
+    }
+    const members = techniciansByTeam.get(assignment.team) ?? [];
+    members.push({ id: technician.id });
+    techniciansByTeam.set(assignment.team, members);
   }
 
   const categories = new Map<string, { id: string }>();
@@ -356,10 +390,10 @@ async function seed() {
     const categoryDataItem = categoryData[index % categoryData.length];
     const category = categories.get(categoryDataItem.name);
     const team = teams.get(categoryDataItem.team);
-    const member = technicians.find(
-      (_, technicianIndex) =>
-        technicianIndex % teamNames.length === index % teamNames.length,
-    );
+    const teamMembers = techniciansByTeam.get(categoryDataItem.team) ?? [];
+    const member = teamMembers.length
+      ? teamMembers[index % teamMembers.length]
+      : undefined;
     const reporter = studentUsers[index % studentUsers.length];
     const submittedBy =
       index === 23 ? users.get('admin@unidesk.edu') : reporter;

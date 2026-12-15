@@ -15,12 +15,7 @@ export class AnalyticsController {
       user.role === Role.STUDENT || user.role === Role.FACULTY
         ? { requesterId: user.sub }
         : user.role === Role.TECHNICIAN
-          ? {
-              OR: [
-                { assigneeId: user.sub },
-                { team: { members: { some: { userId: user.sub, isActive: true } } } },
-              ],
-            }
+          ? { assigneeId: user.sub }
           : {};
     const openWhere = {
       ...incidentWhere,
@@ -65,9 +60,11 @@ export class AnalyticsController {
       user.role === Role.ADMINISTRATOR || user.role === Role.SUPER_ADMIN
         ? this.prisma.user.count()
         : Promise.resolve(null),
-      this.prisma.serviceRequest.count({
-        where: { ...requestWhere, status: { in: ['SUBMITTED', 'IN_PROGRESS'] } },
-      }),
+      user.role === Role.TECHNICIAN
+        ? Promise.resolve(0)
+        : this.prisma.serviceRequest.count({
+            where: { ...requestWhere, status: { in: ['SUBMITTED', 'IN_PROGRESS'] } },
+          }),
       this.prisma.sLATracking.findMany({
         where: { incident: incidentWhere },
         select: { breached: true },

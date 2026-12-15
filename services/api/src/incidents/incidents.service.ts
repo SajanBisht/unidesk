@@ -707,26 +707,32 @@ export class IncidentsService {
     const eligibleUserWhere: Prisma.UserWhereInput = {
       isActive: true,
       role: { in: [Role.TECHNICIAN, Role.FACULTY] },
-      ...(departmentId ? { departmentId } : {}),
+      ...(!teamId && departmentId ? { departmentId } : {}),
     };
     let eligibleMembers: Array<{
       id: string;
       firstName: string;
       lastName: string;
       department: { id: string; name: string } | null;
+      role: Role;
+      isActive: boolean;
     }>;
+    let teamIsActive = true;
     if (teamId) {
       const team = await this.prisma.supportTeam.findUnique({
         where: { id: teamId },
         select: {
+          isActive: true,
           members: {
-            where: { isActive: true, user: eligibleUserWhere },
+            where: { isActive: true },
             select: {
               user: {
                 select: {
                   id: true,
                   firstName: true,
                   lastName: true,
+                  role: true,
+                  isActive: true,
                   department: { select: { id: true, name: true } },
                 },
               },
@@ -735,6 +741,7 @@ export class IncidentsService {
         },
       });
       if (!team) throw new NotFoundException('Support team not found');
+      teamIsActive = team.isActive;
       eligibleMembers = team.members.map(({ user }) => user);
     } else {
       const members = await this.prisma.supportTeamMember.findMany({
@@ -749,6 +756,8 @@ export class IncidentsService {
                 id: true,
                 firstName: true,
                 lastName: true,
+                role: true,
+                isActive: true,
                 department: { select: { id: true, name: true } },
               },
             },
@@ -758,13 +767,41 @@ export class IncidentsService {
     }
     const workloads = await this.prisma.incident.groupBy({
       by: ['assigneeId'],
-      where: { assigneeId: { in: eligibleMembers.map(({ id }) => id) }, status: { in: [...OPEN_STATUSES] } },
+      where: {
+        assigneeId: {
+          in: eligibleMembers
+            .filter(({ role, isActive }) => isActive && (role === Role.TECHNICIAN || role === Role.FACULTY))
+            .map(({ id }) => id),
+        },
+        status: { in: [...OPEN_STATUSES] },
+      },
       _count: { _all: true },
     });
     const workloadByUser = new Map(workloads.map((row) => [row.assigneeId, row._count._all]));
     return eligibleMembers
-      .map((member) => ({ ...member, openWorkload: workloadByUser.get(member.id) ?? 0 }))
-      .sort((left, right) => left.openWorkload - right.openWorkload || left.lastName.localeCompare(right.lastName));
+      .map((member) => {
+        const isAssignable =
+          teamIsActive &&
+          member.isActive &&
+          (member.role === Role.TECHNICIAN || member.role === Role.FACULTY);
+        return {
+          ...member,
+          isAssignable,
+          unavailableReason: isAssignable
+            ? null
+            : !teamIsActive
+              ? 'Support team is inactive'
+              : !member.isActive
+                ? 'Account is inactive'
+                : 'Account role is not eligible for incident assignment',
+          openWorkload: workloadByUser.get(member.id) ?? 0,
+        };
+      })
+      .sort((left, right) =>
+        Number(right.isAssignable) - Number(left.isAssignable) ||
+        left.openWorkload - right.openWorkload ||
+        left.lastName.localeCompare(right.lastName),
+      );
   }
 
   private incidentLink(id: string) {

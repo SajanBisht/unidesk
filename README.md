@@ -28,6 +28,8 @@ Open:
 
 All seeded demo accounts use `Demo1234!`. These credentials are for development only; never use them in production. Login also accepts seeded institutional IDs such as `STU000001`, `EMP000002`, or `EMP000101`.
 
+The demo seed creates the Super Admin account and assigns Zoe Kim and Eli Stone to Infrastructure Support so team assignment can be tested with multiple technicians.
+
 ## Database
 
 ```bash

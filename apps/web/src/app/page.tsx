@@ -68,6 +68,8 @@ type AssignmentOption = {
   lastName: string;
   department?: { id: string; name: string } | null;
   openWorkload: number;
+  isAssignable: boolean;
+  unavailableReason: string | null;
 };
 type AssignmentSupportTeam = {
   id: string;
@@ -171,6 +173,8 @@ export default function Home() {
   const [requestStatus, setRequestStatus] = useState("");
   const [incidentPage, setIncidentPage] = useState(1);
   const incidentFilters = useRef({ search: incidentSearch, status: incidentStatus, page: incidentPage });
+  const dashboardRequest = useRef(0);
+  const viewRequest = useRef(0);
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [incidents, setIncidents] = useState<IncidentPage | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -178,6 +182,7 @@ export default function Home() {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [notificationLoadError, setNotificationLoadError] = useState("");
   const [showNewIncident, setShowNewIncident] = useState(false);
   const [categories, setCategories] = useState<IncidentCategory[]>([]);
   const [newRequestItem, setNewRequestItem] = useState("");
@@ -217,32 +222,67 @@ export default function Home() {
   }, []);
 
   const signOut = useCallback(() => {
+    dashboardRequest.current += 1;
+    viewRequest.current += 1;
+    assignmentOptionsRequest.current += 1;
     window.sessionStorage.removeItem("unidesk.accessToken");
     setToken(null);
     setUser(null);
     setOverview(null);
     setIncidents(null);
+    setAssets([]);
+    setRequests([]);
+    setCatalog([]);
+    setUsers([]);
+    setNotifications([]);
+    setNotificationLoadError("");
+    setSelectedIncident(null);
+    setSelectedAsset(null);
+    setSupportTeams([]);
+    setAssignmentOptions([]);
+    setAssignmentTeamId("");
+    setAssignmentOptionsTeamId("");
+    setAssignmentTechnicianId("");
+    setLoading(false);
     setError("");
     setNotice("");
   }, []);
 
   const refreshDashboard = useCallback(
     async (accessToken: string) => {
+      const requestId = ++dashboardRequest.current;
       setLoading(true);
       setError("");
       try {
         const profile = await apiRequest<User>("/auth/me", accessToken);
+        if (requestId !== dashboardRequest.current) return;
         setUser(profile);
         if (profile.mustChangePassword) {
           router.replace("/change-password");
           return;
         }
-        const [dashboard, incidentPage] = await Promise.all([
+        const [dashboardResult, incidentResult] = await Promise.allSettled([
           apiRequest<DashboardOverview>("/analytics/overview", accessToken),
           apiRequest<IncidentPage>("/incidents?page=1&pageSize=8", accessToken),
         ]);
-        setOverview(dashboard);
-        setIncidents(incidentPage);
+        if (requestId !== dashboardRequest.current) return;
+        const failed = [dashboardResult, incidentResult].filter(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (failed.some(({ reason }) => reason instanceof ApiError && reason.status === 401)) {
+          signOut();
+          setError("Your session expired. Please sign in again.");
+          return;
+        }
+        if (dashboardResult.status === "fulfilled") setOverview(dashboardResult.value);
+        if (incidentResult.status === "fulfilled") setIncidents(incidentResult.value);
+        if (failed.length) {
+          setError(
+            failed
+              .map(({ reason }) => reason instanceof Error ? reason.message : "Some dashboard data is unavailable.")
+              .join(" "),
+          );
+        }
       } catch (cause) {
         if (cause instanceof ApiError && cause.status === 401) {
           signOut();
@@ -251,7 +291,7 @@ export default function Home() {
           setError(cause instanceof Error ? cause.message : "Unable to load dashboard data.");
         }
       } finally {
-        setLoading(false);
+        if (requestId === dashboardRequest.current) setLoading(false);
       }
     },
     [router, signOut],
@@ -260,10 +300,29 @@ export default function Home() {
   useEffect(() => {
     if (!token) return;
     let active = true;
+    let refreshing = false;
     const refreshNotifications = () => {
+      if (refreshing) return;
+      refreshing = true;
       void apiRequest<Notification[]>("/notifications", token)
-        .then((rows) => { if (active) setNotifications(rows); })
-        .catch(() => undefined);
+        .then((rows) => {
+          if (active) {
+            setNotifications(rows);
+            setNotificationLoadError("");
+          }
+        })
+        .catch((cause: unknown) => {
+          if (active) {
+            if (cause instanceof ApiError && cause.status === 401) {
+              signOut();
+              setError("Your session expired. Please sign in again.");
+            }
+            setNotificationLoadError(
+              cause instanceof Error ? cause.message : "Unable to load notifications.",
+            );
+          }
+        })
+        .finally(() => { refreshing = false; });
     };
     refreshNotifications();
     const interval = window.setInterval(refreshNotifications, 30_000);
@@ -271,7 +330,7 @@ export default function Home() {
       active = false;
       window.clearInterval(interval);
     };
-  }, [token]);
+  }, [signOut, token]);
 
   useEffect(() => {
     if (!token) {
@@ -291,6 +350,7 @@ export default function Home() {
       status = incidentFilters.current.status,
     ) => {
       if (!token) return;
+      const requestId = ++viewRequest.current;
       setLoading(true);
       setError("");
       try {
@@ -304,26 +364,49 @@ export default function Home() {
             if (value) params.set(key === "open" ? "openOnly" : key, value);
           }
           const route = view === "My Assigned Incidents" ? "/incidents/assigned" : "/incidents";
-          setIncidents(await apiRequest<IncidentPage>(`${route}?${params}`, token));
+          const incidentPageResult = await apiRequest<IncidentPage>(`${route}?${params}`, token);
+          if (requestId !== viewRequest.current) return;
+          setIncidents(incidentPageResult);
         } else if (view === "Assets") {
-          setAssets(await apiRequest<Asset[]>("/assets", token));
+          const assetRows = await apiRequest<Asset[]>("/assets", token);
+          if (requestId !== viewRequest.current) return;
+          setAssets(assetRows);
         } else if (view === "Service Requests") {
-          const [requestRows, catalogRows] = await Promise.all([
+          const [requestResult, catalogResult] = await Promise.allSettled([
             apiRequest<ServiceRequest[]>("/service-requests", token),
             apiRequest<CatalogItem[]>("/service-requests/catalog", token),
           ]);
-          setRequests(requestRows);
-          setCatalog(catalogRows);
+          if (requestId !== viewRequest.current) return;
+          if (requestResult.status === "fulfilled") setRequests(requestResult.value);
+          if (catalogResult.status === "fulfilled") setCatalog(catalogResult.value);
+          const failures = [requestResult, catalogResult].filter(
+            (result): result is PromiseRejectedResult => result.status === "rejected",
+          );
+          if (failures.length) {
+            throw failures[0].reason instanceof Error
+              ? failures[0].reason
+              : new Error("Unable to load service request data.");
+          }
         } else if (view === "Users" && canManageUsers) {
           const userPage = await apiRequest<UserPage>("/users?page=1&pageSize=100", token);
+          if (requestId !== viewRequest.current) return;
           setUsers(userPage.items);
         } else if (view === "Notifications") {
-          setNotifications(await apiRequest<Notification[]>("/notifications", token));
+          const notificationRows = await apiRequest<Notification[]>("/notifications", token);
+          if (requestId !== viewRequest.current) return;
+          setNotifications(notificationRows);
+          setNotificationLoadError("");
         }
       } catch (cause) {
+        if (requestId !== viewRequest.current) return;
+        if (view === "Notifications") {
+          setNotificationLoadError(
+            cause instanceof Error ? cause.message : "Unable to load notifications.",
+          );
+        }
         setError(cause instanceof Error ? cause.message : `Unable to load ${view.toLowerCase()}.`);
       } finally {
-        setLoading(false);
+        if (requestId === viewRequest.current) setLoading(false);
       }
     },
     [canManageUsers, token],
@@ -420,7 +503,7 @@ export default function Home() {
           : teams;
         setSupportTeams(teamsWithCurrent);
         if (incident.team?.id) {
-          await loadAssignmentOptions(incident.team.id, incident.department?.id);
+          await loadAssignmentOptions(incident.team.id);
         } else if (incident.department?.id) {
           await loadAssignmentOptions("", incident.department.id);
         } else {
@@ -958,6 +1041,7 @@ export default function Home() {
           {active === "Notifications" && (
             <section className="overflow-hidden rounded-xl border border-[#e8e9ef] bg-white">
               <div className="flex items-center border-b border-[#eff0f4] px-5 py-4"><div className="mr-auto"><h2 className="text-sm font-bold">Notifications</h2><p className="mt-1 text-xs text-[#9a9dab]">{unreadCount} unread</p></div>{unreadCount > 0 && <button onClick={() => void markAllNotificationsRead()} className="text-xs font-semibold text-[#5149c8] hover:underline">Mark all read</button>}</div>
+              {notificationLoadError && <div role="alert" className="flex items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-3 text-xs text-amber-800"><span>{notificationLoadError}</span><button onClick={() => void loadView("Notifications")} className="font-semibold underline">Retry</button></div>}
               {loading ? <LoadingRows /> : notifications.length ? <ul className="divide-y divide-[#eff0f4]">{notifications.map((notification) => <li key={notification.id} className={`flex items-start gap-3 px-5 py-4 ${notification.readAt ? "" : "bg-[#fbfaff]"}`}><span className="mt-1 text-[#5b53d6]">{notification.readAt ? <Check size={15} /> : <Bell size={15} />}</span><button onClick={() => void openNotification(notification)} className="min-w-0 flex-1 text-left"><p className="text-sm font-semibold hover:text-[#5149c8]">{notification.title}</p><p className="mt-1 text-xs text-[#777b8c]">{notification.body}</p><p className="mt-1 text-[10px] text-[#9a9dab]">{formatTimestamp(notification.createdAt)}</p></button>{!notification.readAt && <button onClick={() => void markNotificationRead(notification)} className="text-xs font-medium text-[#5149c8] hover:underline">Mark read</button>}</li>)}</ul> : <EmptyState text="You’re all caught up." /> }
             </section>
           )}
@@ -1009,8 +1093,8 @@ export default function Home() {
             <button disabled={loading || incidentStatusDraft === selectedIncident.status} className="justify-self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save status</button>
           </form>}
           {canManageUsers && ["NEW", "ACCEPTED", "PENDING"].includes(selectedIncident.status) &&           <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_1fr_auto]">
-            <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); setAssignmentTechnicianId(""); void loadAssignmentOptions(event.target.value, selectedIncident.department?.id); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.filter((team) => team.isActive || team.id === assignmentTeamId).map((team) => <option key={team.id} value={team.id}>{team.name}{team.isActive ? "" : " (inactive — current)"}</option>)}</select></label>
-            <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId || assignmentOptionsTeamId !== assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select>{assignmentTeamId && assignmentOptionsTeamId === assignmentTeamId && assignmentOptions.length === 0 ? <span className="mt-1 block font-normal text-amber-700">No active technicians or faculty are members of this support team. <Link href={`/admin/support-teams/${assignmentTeamId}`} className="font-semibold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]">Add team members</Link>.</span> : assignmentOptionsTeamId !== assignmentTeamId ? <span className="mt-1 block font-normal text-[#9a9dab]">Loading members for the selected support team…</span> : <span className="mt-1 block font-normal text-[#9a9dab]">Choose a member of {supportTeams.find((team) => team.id === assignmentTeamId)?.name ?? "the selected support team"}. Choose Unassigned to leave it available for reassignment. Reassignment is available here too.</span>}</label>
+            <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); setAssignmentTechnicianId(""); void loadAssignmentOptions(event.target.value); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.filter((team) => team.isActive || team.id === assignmentTeamId).map((team) => <option key={team.id} value={team.id}>{team.name}{team.isActive ? "" : " (inactive — current)"}</option>)}</select></label>
+            <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId || assignmentOptionsTeamId !== assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id} disabled={!option.isAssignable}>{option.firstName} {option.lastName}{option.isAssignable ? ` · ${option.openWorkload} open${option.id === assignmentOptions.find((member) => member.isAssignable)?.id ? " · suggested" : ""}` : ` · ${option.unavailableReason ?? "Unavailable"}`}</option>)}</select>{assignmentTeamId && assignmentOptionsTeamId === assignmentTeamId && !assignmentOptions.some((option) => option.isAssignable) ? <span className="mt-1 block font-normal text-amber-700">{assignmentOptions.length ? "This team has no currently assignable members; inactive or ineligible members are shown as disabled." : "No active technicians or faculty are members of this support team."} <Link href={`/admin/support-teams/${assignmentTeamId}`} className="font-semibold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]">Manage team members</Link>.</span> : assignmentOptionsTeamId !== assignmentTeamId ? <span className="mt-1 block font-normal text-[#9a9dab]">Loading members for the selected support team…</span> : <span className="mt-1 block font-normal text-[#9a9dab]">Choose a member of {supportTeams.find((team) => team.id === assignmentTeamId)?.name ?? "the selected support team"}. Inactive or ineligible members remain visible but cannot receive assignments. Choose Unassigned to leave it available for reassignment.</span>}</label>
             <label className="text-xs font-semibold">Assignment note<textarea value={assignmentReason} onChange={(event) => setAssignmentReason(event.target.value)} maxLength={2000} rows={2} className="form-input mt-1" placeholder="Optional reason or handoff note" /></label>
             <button disabled={loading} className="self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white">Save assignment</button>
           </form>}
