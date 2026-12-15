@@ -69,6 +69,23 @@ type AssignmentOption = {
   department?: { id: string; name: string } | null;
   openWorkload: number;
 };
+type AssignmentSupportTeam = {
+  id: string;
+  name: string;
+  isActive: boolean;
+  members: Array<{
+    id: string;
+    userId: string;
+    isActive: boolean;
+    user: {
+      id: string;
+      firstName: string;
+      lastName: string;
+      role: User["role"];
+      isActive: boolean;
+    };
+  }>;
+};
 
 const navigation: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Overview", icon: LayoutDashboard },
@@ -168,9 +185,11 @@ export default function Home() {
   const [selectedIncident, setSelectedIncident] = useState<IncidentDetails | null>(null);
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
-  const [supportTeams, setSupportTeams] = useState<Array<{ id: string; name: string; isActive: boolean }>>([]);
+  const [supportTeams, setSupportTeams] = useState<AssignmentSupportTeam[]>([]);
   const [assignmentOptions, setAssignmentOptions] = useState<AssignmentOption[]>([]);
   const [assignmentTeamId, setAssignmentTeamId] = useState("");
+  const [assignmentOptionsTeamId, setAssignmentOptionsTeamId] = useState("");
+  const assignmentOptionsRequest = useRef(0);
   const [assignmentTechnicianId, setAssignmentTechnicianId] = useState("");
   const [assignmentResponseReason, setAssignmentResponseReason] = useState("");
   const [assignmentReason, setAssignmentReason] = useState("");
@@ -352,6 +371,31 @@ export default function Home() {
     }
   }
 
+  const loadAssignmentOptions = useCallback(async (teamId: string, departmentId?: string) => {
+    const requestId = ++assignmentOptionsRequest.current;
+    if (!token || (!teamId && !departmentId)) {
+      setAssignmentOptions([]);
+      setAssignmentOptionsTeamId("");
+      setAssignmentTechnicianId("");
+      return;
+    }
+    setAssignmentOptions([]);
+    setAssignmentOptionsTeamId(teamId);
+    try {
+      const query = departmentId && !teamId ? `departmentId=${departmentId}` : `teamId=${teamId}`;
+      const options = await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?${query}`, token);
+      if (requestId !== assignmentOptionsRequest.current) return;
+      setAssignmentOptions(options);
+      setAssignmentTechnicianId((current) =>
+        options.some((option) => option.id === current) ? current : "",
+      );
+    } catch (cause) {
+      if (requestId === assignmentOptionsRequest.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to load eligible technicians.");
+      }
+    }
+  }, [token]);
+
   const openIncident = useCallback(async (id: string) => {
     if (!token) return;
     setLoadingDetails(true);
@@ -370,14 +414,18 @@ export default function Home() {
       setAssignmentTeamId(incident.team?.id ?? "");
       setAssignmentTechnicianId(incident.assignee?.id ?? "");
       if (canManageUsers) {
-        const teams = await apiRequest<Array<{ id: string; name: string; isActive: boolean }>>("/support-teams", token);
-        setSupportTeams(teams.filter((team) => team.isActive));
+        const teams = await apiRequest<AssignmentSupportTeam[]>("/support-teams", token);
+        const teamsWithCurrent = incident.team && !teams.some((team) => team.id === incident.team?.id)
+          ? [...teams, { ...incident.team, isActive: false, members: [] }]
+          : teams;
+        setSupportTeams(teamsWithCurrent);
         if (incident.team?.id) {
-          setAssignmentOptions(await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?teamId=${incident.team.id}`, token));
+          await loadAssignmentOptions(incident.team.id, incident.department?.id);
         } else if (incident.department?.id) {
-          setAssignmentOptions(await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?departmentId=${incident.department.id}`, token));
+          await loadAssignmentOptions("", incident.department.id);
         } else {
           setAssignmentOptions([]);
+          setAssignmentOptionsTeamId("");
         }
       }
     } catch (cause) {
@@ -385,7 +433,7 @@ export default function Home() {
     } finally {
       setLoadingDetails(false);
     }
-  }, [canManageUsers, token]);
+  }, [canManageUsers, loadAssignmentOptions, token]);
 
   useEffect(() => {
     const incidentId = new URLSearchParams(window.location.search).get("incidentId");
@@ -400,23 +448,6 @@ export default function Home() {
     row?.focus();
     row?.scrollIntoView({ block: "center" });
   }, [active, requests]);
-
-  async function loadAssignmentOptions(teamId: string) {
-    if (!token || (!teamId && !selectedIncident?.department?.id)) {
-      setAssignmentOptions([]);
-      setAssignmentTechnicianId("");
-      return;
-    }
-    try {
-      const departmentId = selectedIncident?.department?.id;
-      const query = departmentId && !teamId ? `departmentId=${departmentId}` : `teamId=${teamId}`;
-      const options = await apiRequest<AssignmentOption[]>(`/incidents/assignment-options?${query}`, token);
-      setAssignmentOptions(options);
-      setAssignmentTechnicianId(options[0]?.id ?? "");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load eligible technicians.");
-    }
-  }
 
   async function updateIncidentAssignment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -978,8 +1009,8 @@ export default function Home() {
             <button disabled={loading || incidentStatusDraft === selectedIncident.status} className="justify-self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save status</button>
           </form>}
           {canManageUsers && ["NEW", "ACCEPTED", "PENDING"].includes(selectedIncident.status) &&           <form onSubmit={updateIncidentAssignment} className="mt-3 grid gap-3 rounded-lg border border-[#eff0f4] p-3 sm:grid-cols-[1fr_1.5fr_1fr_auto]">
-            <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); void loadAssignmentOptions(event.target.value); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-            <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select>{assignmentTeamId && assignmentOptions.length === 0 ? <span className="mt-1 block font-normal text-amber-700">No active technicians or faculty are members of this support team. <Link href={`/admin/support-teams/${assignmentTeamId}`} className="font-semibold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]">Add team members</Link>.</span> : <span className="mt-1 block font-normal text-[#9a9dab]">Choose any active technician or faculty member in this support team. Reassignment is available here too.</span>}</label>
+            <label className="text-xs font-semibold">Support team<select value={assignmentTeamId} onChange={(event) => { setAssignmentTeamId(event.target.value); setAssignmentTechnicianId(""); void loadAssignmentOptions(event.target.value, selectedIncident.department?.id); }} className="form-input mt-1"><option value="">No team</option>{supportTeams.filter((team) => team.isActive || team.id === assignmentTeamId).map((team) => <option key={team.id} value={team.id}>{team.name}{team.isActive ? "" : " (inactive — current)"}</option>)}</select></label>
+            <label className="text-xs font-semibold">Assigned staff<select value={assignmentTechnicianId} onChange={(event) => setAssignmentTechnicianId(event.target.value)} disabled={!assignmentTeamId || assignmentOptionsTeamId !== assignmentTeamId} className="form-input mt-1"><option value="">Unassigned</option>{assignmentOptions.map((option) => <option key={option.id} value={option.id}>{option.firstName} {option.lastName} · {option.openWorkload} open{option.id === assignmentOptions[0]?.id ? " · suggested" : ""}</option>)}</select>{assignmentTeamId && assignmentOptionsTeamId === assignmentTeamId && assignmentOptions.length === 0 ? <span className="mt-1 block font-normal text-amber-700">No active technicians or faculty are members of this support team. <Link href={`/admin/support-teams/${assignmentTeamId}`} className="font-semibold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5b53d6]">Add team members</Link>.</span> : assignmentOptionsTeamId !== assignmentTeamId ? <span className="mt-1 block font-normal text-[#9a9dab]">Loading members for the selected support team…</span> : <span className="mt-1 block font-normal text-[#9a9dab]">Choose a member of {supportTeams.find((team) => team.id === assignmentTeamId)?.name ?? "the selected support team"}. Choose Unassigned to leave it available for reassignment. Reassignment is available here too.</span>}</label>
             <label className="text-xs font-semibold">Assignment note<textarea value={assignmentReason} onChange={(event) => setAssignmentReason(event.target.value)} maxLength={2000} rows={2} className="form-input mt-1" placeholder="Optional reason or handoff note" /></label>
             <button disabled={loading} className="self-end rounded-lg bg-[#5b53d6] px-3 py-2 text-xs font-semibold text-white">Save assignment</button>
           </form>}

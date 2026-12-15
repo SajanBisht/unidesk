@@ -149,7 +149,6 @@ describe('IncidentsService assignment and status management', () => {
     expect(prisma.supportTeam.findUnique).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'team-id' },
       select: expect.objectContaining({
-        isActive: true,
         members: expect.objectContaining({
           where: {
             isActive: true,

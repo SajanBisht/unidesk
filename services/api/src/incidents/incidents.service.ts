@@ -719,7 +719,6 @@ export class IncidentsService {
       const team = await this.prisma.supportTeam.findUnique({
         where: { id: teamId },
         select: {
-          isActive: true,
           members: {
             where: { isActive: true, user: eligibleUserWhere },
             select: {
@@ -735,7 +734,7 @@ export class IncidentsService {
           },
         },
       });
-      if (!team || !team.isActive) throw new NotFoundException('Active support team not found');
+      if (!team) throw new NotFoundException('Support team not found');
       eligibleMembers = team.members.map(({ user }) => user);
     } else {
       const members = await this.prisma.supportTeamMember.findMany({
