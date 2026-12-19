@@ -3,6 +3,11 @@ import * as argon2 from 'argon2';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 import { createInitialSuperAdmin } from './bootstrap-super-admin-transaction.js';
+import {
+  isStrongInitialPassword,
+  redactOperationError,
+  validateBootstrapConfiguration,
+} from './operation-safety.js';
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
 
@@ -49,21 +54,12 @@ function readSecret(prompt: string): Promise<string> {
   });
 }
 
-function passwordIsStrong(password: string) {
-  return (
-    password.length >= 12 &&
-    password.length <= 128 &&
-    /[a-z]/.test(password) &&
-    /[A-Z]/.test(password) &&
-    /\d/.test(password) &&
-    /[^A-Za-z0-9]/.test(password)
-  );
-}
+let bootstrapSecrets: Array<string | undefined> = [];
 
 async function promptForPassword() {
   for (;;) {
     const password = await readSecret('Enter a strong initial password: ');
-    if (!passwordIsStrong(password)) {
+    if (!isStrongInitialPassword(password)) {
       console.error(
         'Use 12–128 characters with an uppercase letter, lowercase letter, number, and symbol.',
       );
@@ -80,13 +76,16 @@ async function promptForPassword() {
 }
 
 async function main() {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) {
-    throw new Error('DATABASE_URL must be configured in services/api/.env.');
-  }
-
+  const databaseUrl = validateBootstrapConfiguration(process.env);
+  bootstrapSecrets = [
+    databaseUrl,
+    process.env.JWT_SECRET,
+    process.env.RESEND_API_KEY,
+  ];
   const password = await promptForPassword();
+  bootstrapSecrets.push(password);
   const passwordHash = await argon2.hash(password);
+  bootstrapSecrets.push(passwordHash);
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
 
   try {
@@ -99,8 +98,7 @@ async function main() {
 }
 
 void main().catch((error: unknown) => {
-  const message =
-    error instanceof Error ? error.message : 'Unexpected bootstrap failure.';
+  const message = redactOperationError(error, bootstrapSecrets);
   console.error(`Super Admin bootstrap failed: ${message}`);
   process.exitCode = 1;
 });

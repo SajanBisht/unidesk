@@ -81,4 +81,61 @@ describe('createInitialSuperAdmin', () => {
     expect(transaction.auditLog.create).not.toHaveBeenCalled();
     expect(transactionCount).toBe(1);
   });
+
+  it('refuses bootstrap when the configured identity conflicts with an existing user', async () => {
+    transaction.user.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        email: 'sajanb225@gmail.com',
+        institutionalId: null,
+      });
+
+    await expect(createInitialSuperAdmin(database, 'argon2-hash')).rejects.toThrow(
+      'An account already uses the specified email. No account was changed.',
+    );
+
+    expect(transaction.user.create).not.toHaveBeenCalled();
+    expect(transaction.auditLog.create).not.toHaveBeenCalled();
+    expect(transactionCount).toBe(1);
+  });
+
+  it('serializes concurrent bootstrap attempts so only one account is created', async () => {
+    let superAdminCreated = false;
+    let transactionTail = Promise.resolve();
+    const concurrentTransaction: BootstrapDatabase = {
+      async $transaction<T>(callback: (tx: BootstrapTransaction) => Promise<T>) {
+        const previous = transactionTail;
+        let release!: () => void;
+        transactionTail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(transaction);
+        } finally {
+          release();
+        }
+      },
+    };
+    transaction.user.findFirst.mockImplementation(async (args) => {
+      if ('role' in args.where) {
+        return superAdminCreated ? { id: 'existing-super-admin' } : null;
+      }
+      return null;
+    });
+    transaction.user.create.mockImplementation(async () => {
+      superAdminCreated = true;
+      return { id: 'created-user' };
+    });
+
+    const attempts = await Promise.allSettled([
+      createInitialSuperAdmin(concurrentTransaction, 'argon2-hash'),
+      createInitialSuperAdmin(concurrentTransaction, 'argon2-hash'),
+    ]);
+
+    expect(attempts.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.filter(({ status }) => status === 'rejected')).toHaveLength(1);
+    expect(transaction.user.create).toHaveBeenCalledOnce();
+    expect(transaction.$executeRaw).toHaveBeenCalledTimes(2);
+  });
 });

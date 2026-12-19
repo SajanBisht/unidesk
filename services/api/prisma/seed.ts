@@ -1,5 +1,5 @@
-import { PrismaClient } from '@prisma/client';
 import {
+  AssignmentState,
   ApprovalStatus,
   AssetStatus,
   DepartmentType,
@@ -8,16 +8,10 @@ import {
   RequestStatus,
   Role,
 } from '@prisma/client';
-import * as argon2 from 'argon2';
-import dotenv from 'dotenv';
-import { fileURLToPath } from 'node:url';
+import type { PrismaClient } from '@prisma/client';
+import { requireExistingSuperAdmin } from './operation-safety.js';
 
-dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
-
-const prisma = new PrismaClient();
-const DEMO_PASSWORD = 'Demo1234!';
-
-const departmentData = [
+export const departmentData = [
   { name: 'Computer Science', code: 'CS', type: DepartmentType.ACADEMIC },
   { name: 'Information Technology', code: 'IT', type: DepartmentType.IT },
   { name: 'Electronics', code: 'ECE', type: DepartmentType.ACADEMIC },
@@ -29,14 +23,14 @@ const departmentData = [
   },
 ] as const;
 
-const teamNames = [
+export const teamNames = [
   'Network Operations',
   'Hardware Support',
   'Software Support',
   'Infrastructure Support',
 ] as const;
 
-const categoryData = [
+export const categoryData = [
   { name: 'Network', team: 'Network Operations' },
   { name: 'Hardware', team: 'Hardware Support' },
   { name: 'Software', team: 'Software Support' },
@@ -44,15 +38,7 @@ const categoryData = [
   { name: 'Account', team: 'Software Support' },
 ] as const;
 
-const demoUsers = [
-  {
-    email: 'superadmin@unidesk.edu',
-    institutionalId: 'EMP000001',
-    firstName: 'Morgan',
-    lastName: 'Lee',
-    role: Role.SUPER_ADMIN,
-    departmentCode: 'ADMIN',
-  },
+export const demoUsers = [
   {
     email: 'admin@unidesk.edu',
     institutionalId: 'EMP000002',
@@ -104,11 +90,11 @@ const demoUsers = [
   institutionalId: string;
   firstName: string;
   lastName: string;
-  role: Role;
+  role: Exclude<Role, 'SUPER_ADMIN'>;
   departmentCode: string;
 }>;
 
-const technicianTeamAssignments = [
+export const technicianTeamAssignments = [
   { email: 'tech1@unidesk.edu', team: 'Network Operations', isLead: true },
   { email: 'tech2@unidesk.edu', team: 'Hardware Support', isLead: true },
   { email: 'tech3@unidesk.edu', team: 'Software Support', isLead: true },
@@ -187,13 +173,125 @@ const requestStatuses = [
   RequestStatus.CANCELLED,
 ] as const;
 
-async function seed() {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Refusing to seed demo data when NODE_ENV=production');
+export function validateSeedFixtures() {
+  const departmentCodes = new Set<string>(departmentData.map(({ code }) => code));
+  const teamNameSet = new Set<string>(teamNames);
+  const demoUsersByEmail = new Map(demoUsers.map((user) => [user.email, user]));
+  const emails = new Set<string>();
+  const institutionalIds = new Set<string>();
+
+  for (const user of demoUsers) {
+    if (!departmentCodes.has(user.departmentCode)) {
+      throw new Error(`Unknown department ${user.departmentCode} in demo user ${user.email}.`);
+    }
+    if (emails.has(user.email) || institutionalIds.has(user.institutionalId)) {
+      throw new Error(`Duplicate demo user email or institutional ID for ${user.email}.`);
+    }
+    emails.add(user.email);
+    institutionalIds.add(user.institutionalId);
   }
 
-  const passwordHash = await argon2.hash(DEMO_PASSWORD);
+  for (const category of categoryData) {
+    if (!teamNameSet.has(category.team)) {
+      throw new Error(`Unknown support team ${category.team} in category ${category.name}.`);
+    }
+  }
 
+  for (const assignment of technicianTeamAssignments) {
+    const user = demoUsersByEmail.get(assignment.email);
+    if (!user || user.role !== Role.TECHNICIAN) {
+      throw new Error(`Team assignment references unknown technician ${assignment.email}.`);
+    }
+    if (!teamNameSet.has(assignment.team)) {
+      throw new Error(`Team assignment references unknown support team ${assignment.team}.`);
+    }
+  }
+}
+
+export function assertExistingDemoUserMatches(
+  existing: {
+    institutionalId: string | null;
+    role: Role;
+    firstName: string;
+    lastName: string;
+    departmentId: string | null;
+  },
+  expected: (typeof demoUsers)[number],
+  expectedDepartmentId: string,
+) {
+  if (
+    existing.institutionalId !== expected.institutionalId ||
+    existing.role !== expected.role ||
+    existing.firstName !== expected.firstName ||
+    existing.lastName !== expected.lastName ||
+    existing.departmentId !== expectedDepartmentId
+  ) {
+    throw new Error(
+      `Seed account ${expected.email} conflicts with an existing non-demo account. No account was changed.`,
+    );
+  }
+}
+
+export async function saveDemoUser(
+  prisma: Pick<PrismaClient, 'user'>,
+  user: (typeof demoUsers)[number],
+  department: { id: string },
+  passwordHash: string,
+) {
+  const existing = await prisma.user.findUnique({
+    where: { email: user.email },
+    select: {
+      id: true,
+      departmentId: true,
+      institutionalId: true,
+      role: true,
+      firstName: true,
+      lastName: true,
+    },
+  });
+  if (existing) {
+    assertExistingDemoUserMatches(existing, user, department.id);
+    return {
+      id: existing.id,
+      departmentId: existing.departmentId,
+      institutionalId: existing.institutionalId,
+      role: existing.role,
+    };
+  }
+
+  const institutionalIdOwner = await prisma.user.findUnique({
+    where: { institutionalId: user.institutionalId },
+    select: { id: true },
+  });
+  if (institutionalIdOwner) {
+    throw new Error(
+      `Institutional ID for seed account ${user.email} is already in use. No account was changed.`,
+    );
+  }
+  return prisma.user.create({
+    data: {
+      email: user.email,
+      institutionalId: user.institutionalId,
+      passwordHash,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+      departmentId: department.id,
+    },
+    select: {
+      id: true,
+      departmentId: true,
+      institutionalId: true,
+      role: true,
+    },
+  });
+}
+
+export async function seedDemoData(prisma: PrismaClient, passwordHash: string) {
+  validateSeedFixtures();
+  const superAdmin = await requireExistingSuperAdmin(
+    (args) => prisma.user.findFirst(args),
+  );
   const departments = new Map<string, { id: string }>();
   for (const department of departmentData) {
     const saved = await prisma.department.upsert({
@@ -229,34 +327,7 @@ async function seed() {
     const department = departments.get(user.departmentCode);
     if (!department)
       throw new Error(`Missing seeded department ${user.departmentCode}`);
-
-    const saved = await prisma.user.upsert({
-      where: { email: user.email },
-      create: {
-        email: user.email,
-        institutionalId: user.institutionalId,
-        passwordHash,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        departmentId: department.id,
-      },
-      update: {
-        institutionalId: user.institutionalId,
-        passwordHash,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        departmentId: department.id,
-        isActive: true,
-      },
-      select: {
-        id: true,
-        departmentId: true,
-        institutionalId: true,
-        role: true,
-      },
-    });
+    const saved = await saveDemoUser(prisma, user, department, passwordHash);
     const { departmentId, institutionalId } = saved;
     if (!departmentId)
       throw new Error(`Seed account ${user.email} has no department`);
@@ -269,23 +340,6 @@ async function seed() {
       role: saved.role,
     });
   }
-
-  const superAdmin = users.get('superadmin@unidesk.edu');
-  if (!superAdmin) throw new Error('Missing seeded super administrator');
-
-  const seededTechnicianIds = technicianTeamAssignments.map((assignment) => {
-    const technician = users.get(assignment.email);
-    if (!technician)
-      throw new Error(`Missing seeded technician ${assignment.email}`);
-    return technician.id;
-  });
-  await prisma.supportTeamMember.updateMany({
-    where: {
-      userId: { in: seededTechnicianIds },
-      teamId: { in: [...teams.values()].map(({ id }) => id) },
-    },
-    data: { isActive: false },
-  });
 
   const techniciansByTeam = new Map<string, Array<{ id: string }>>();
   for (const assignment of technicianTeamAssignments) {
@@ -384,6 +438,8 @@ async function seed() {
     if (!faculty) throw new Error(`Missing seeded faculty ${index + 1}`);
     return faculty;
   });
+  const demoAdministrator = users.get('admin@unidesk.edu');
+  if (!demoAdministrator) throw new Error('Missing seeded administrator.');
 
   const incidentRecords = [];
   for (let index = 0; index < 24; index += 1) {
@@ -471,6 +527,95 @@ async function seed() {
       },
     });
     incidentRecords.push({ ...saved, policy });
+
+    const rejectionScenario =
+      index % 8 === 3 && teamMembers.length > 1;
+    const rejectedMember = rejectionScenario
+      ? teamMembers.find(({ id }) => id !== member.id)
+      : undefined;
+    const assignmentHistoryRows = [
+      ...(rejectedMember
+        ? [
+            {
+              assigneeId: rejectedMember.id,
+              state: AssignmentState.ASSIGNED,
+              actorId: demoAdministrator.id,
+              assignedAt: saved.createdAt,
+              respondedAt: null,
+              rejectionReason: null,
+              reason: 'Initial team assignment',
+              previousAssigneeId: null,
+              previousTeamId: null,
+            },
+            {
+              assigneeId: rejectedMember.id,
+              state: AssignmentState.REJECTED,
+              actorId: rejectedMember.id,
+              assignedAt: saved.createdAt,
+              respondedAt: saved.createdAt,
+              rejectionReason: 'Technician unavailable for this request.',
+              reason: null,
+              previousAssigneeId: null,
+              previousTeamId: null,
+            },
+            {
+              assigneeId: member.id,
+              state: AssignmentState.REASSIGNED,
+              actorId: demoAdministrator.id,
+              assignedAt: saved.createdAt,
+              respondedAt: null,
+              rejectionReason: null,
+              reason: 'Reassigned after rejection',
+              previousAssigneeId: rejectedMember.id,
+              previousTeamId: team.id,
+            },
+          ]
+        : [
+            {
+              assigneeId: member.id,
+              state: AssignmentState.ASSIGNED,
+              actorId: demoAdministrator.id,
+              assignedAt: saved.createdAt,
+              respondedAt: null,
+              rejectionReason: null,
+              reason: 'Initial team assignment',
+              previousAssigneeId: null,
+              previousTeamId: null,
+            },
+          ]),
+      ...(status !== IncidentStatus.NEW
+        ? [
+            {
+              assigneeId: member.id,
+              state: AssignmentState.ACCEPTED,
+              actorId: member.id,
+              assignedAt: saved.createdAt,
+              respondedAt: saved.createdAt,
+              rejectionReason: null,
+              reason: null,
+              previousAssigneeId: rejectedMember?.id ?? null,
+              previousTeamId: rejectedMember ? team.id : null,
+            },
+          ]
+        : []),
+    ];
+    for (const history of assignmentHistoryRows) {
+      const exists = await prisma.incidentAssignmentHistory.findFirst({
+        where: {
+          incidentId: saved.id,
+          assigneeId: history.assigneeId,
+          state: history.state,
+          teamId: team.id,
+          rejectionReason: history.rejectionReason,
+        },
+        select: { id: true },
+      });
+      if (!exists) {
+        await prisma.incidentAssignmentHistory.create({
+          data: { incidentId: saved.id, teamId: team.id, ...history },
+        });
+      }
+    }
 
     const historyRows = [
       {
@@ -578,7 +723,7 @@ async function seed() {
           userId: member.id,
           title: notificationTitle,
           body: notificationBody,
-          link: `/incidents/${saved.id}`,
+          link: `/?view=Incidents&incidentId=${encodeURIComponent(saved.id)}`,
         },
       });
     }
@@ -608,6 +753,8 @@ async function seed() {
     if (!category) throw new Error(`Missing asset category ${categoryName}`);
     const assetTag = `UD-${String(index).padStart(5, '0')}`;
     const assigned = index % 5 === 0;
+    const purchaseDate = new Date(Date.UTC(new Date().getUTCFullYear() - (index % 5), 0, 1));
+    const warrantyEnd = new Date(Date.UTC(purchaseDate.getUTCFullYear() + 3, 0, 1));
     const asset = await prisma.asset.upsert({
       where: { assetTag },
       create: {
@@ -621,27 +768,43 @@ async function seed() {
             ? AssetStatus.MAINTENANCE
             : AssetStatus.AVAILABLE,
         location: index % 2 ? 'Science Building' : 'Central Library',
+        purchaseDate,
+        warrantyEnd,
       },
       update: {
         name: `${assetNames[index % assetNames.length]} ${index}`,
         categoryId: category.id,
+        serialNumber: `SN-${10000 + index}`,
         status: assigned
           ? AssetStatus.ASSIGNED
           : index % 11 === 0
             ? AssetStatus.MAINTENANCE
             : AssetStatus.AVAILABLE,
         location: index % 2 ? 'Science Building' : 'Central Library',
+        purchaseDate,
+        warrantyEnd,
       },
       select: { id: true, assetTag: true },
     });
 
     if (assigned) {
       const assignee = studentUsers[index % studentUsers.length];
-      const activeAssignment = await prisma.assetAssignment.findFirst({
+      const activeAssignments = await prisma.assetAssignment.findMany({
         where: { assetId: asset.id, returnedAt: null },
-        select: { id: true },
+        select: { id: true, assigneeId: true },
       });
-      if (!activeAssignment) {
+      const retainedAssignment = activeAssignments.find(
+        ({ assigneeId }) => assigneeId === assignee.id,
+      );
+      for (const assignment of activeAssignments) {
+        if (assignment.id !== retainedAssignment?.id) {
+          await prisma.assetAssignment.update({
+            where: { id: assignment.id },
+            data: { returnedAt: new Date() },
+          });
+        }
+      }
+      if (!retainedAssignment) {
         await prisma.assetAssignment.create({
           data: {
             assetId: asset.id,
@@ -669,6 +832,43 @@ async function seed() {
           },
         });
       }
+    } else {
+      await prisma.assetAssignment.updateMany({
+        where: { assetId: asset.id, returnedAt: null },
+        data: { returnedAt: new Date() },
+      });
+      if (index % 7 === 1) {
+        const assignee = studentUsers[index % studentUsers.length];
+        const notes = 'UniDesk demo seed returned assignment';
+        const existingReturn = await prisma.assetAssignment.findFirst({
+          where: { assetId: asset.id, assigneeId: assignee.id, notes, returnedAt: { not: null } },
+          select: { id: true },
+        });
+        if (!existingReturn) {
+          const returnedAt = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+          await prisma.assetAssignment.create({
+            data: {
+              assetId: asset.id,
+              assigneeId: assignee.id,
+              notes,
+              assignedAt: new Date(returnedAt.getTime() - 14 * 24 * 60 * 60 * 1000),
+              returnedAt,
+            },
+          });
+        }
+        for (const action of ['ASSIGNED', 'RETURNED']) {
+          const details = `Asset ${asset.assetTag} ${action === 'ASSIGNED' ? 'assigned to' : 'returned by'} a student.`;
+          const history = await prisma.assetHistory.findFirst({
+            where: { assetId: asset.id, action, details },
+            select: { id: true },
+          });
+          if (!history) {
+            await prisma.assetHistory.create({
+              data: { assetId: asset.id, action, details },
+            });
+          }
+        }
+      }
     }
   }
 
@@ -684,7 +884,9 @@ async function seed() {
     const status = requestStatuses[index % requestStatuses.length];
     const number = `REQ-2026-${String(index + 1).padStart(5, '0')}`;
     const approvalStatus =
-      status === RequestStatus.APPROVED || status === RequestStatus.FULFILLED
+      status === RequestStatus.APPROVED ||
+      status === RequestStatus.IN_PROGRESS ||
+      status === RequestStatus.FULFILLED
         ? ApprovalStatus.APPROVED
         : status === RequestStatus.REJECTED
           ? ApprovalStatus.REJECTED
@@ -751,23 +953,12 @@ async function seed() {
             userId: request.requesterId,
             title,
             body,
-            link: '/service-requests',
+            link: `/?view=Service%20Requests&requestId=${encodeURIComponent(request.id)}`,
           },
         });
       }
     }
   }
 
-  console.log(
-    `UniDesk development seed complete. Demo accounts use the shared development-only password: ${DEMO_PASSWORD}`,
-  );
+  return { demoUserCount: demoUsers.length, incidentCount: incidentRecords.length };
 }
-
-seed()
-  .catch((error: unknown) => {
-    console.error('UniDesk seed failed:', error);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });

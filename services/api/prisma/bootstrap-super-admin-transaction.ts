@@ -1,9 +1,9 @@
 import { Role } from '@prisma/client';
 
-const EMAIL = 'sajanb225@gmail.com';
-const INSTITUTIONAL_ID = '230213826';
-const FIRST_NAME = 'Sajan';
-const LAST_NAME = 'Bisht';
+const EMAIL = process.env.SUPER_ADMIN_EMAIL;
+const INSTITUTIONAL_ID = process.env.SUPER_ADMIN_INSTITUTIONAL_ID;
+const FIRST_NAME = process.env.SUPER_ADMIN_FIRST_NAME;
+const LAST_NAME = process.env.SUPER_ADMIN_LAST_NAME;
 const BOOTSTRAP_LOCK = 2096134201;
 
 type UserLookup = { id: string } | { email: string | null; institutionalId: string | null } | null;
@@ -48,6 +48,11 @@ export interface BootstrapDatabase {
 }
 
 export function createInitialSuperAdmin(database: BootstrapDatabase, passwordHash: string) {
+  if (!EMAIL || !INSTITUTIONAL_ID || !FIRST_NAME || !LAST_NAME) {
+    throw new Error(
+      'Missing Super Admin identity configuration. Check SUPER_ADMIN_EMAIL, SUPER_ADMIN_INSTITUTIONAL_ID, SUPER_ADMIN_FIRST_NAME, and SUPER_ADMIN_LAST_NAME.',
+    );
+  }
   return database.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BOOTSTRAP_LOCK}::integer, 1::integer)`;
 

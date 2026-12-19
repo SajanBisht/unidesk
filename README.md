@@ -20,26 +20,38 @@ Open:
 
 | Role | Email | Password |
 |---|---|---|
-| Super Admin | superadmin@unidesk.edu | Demo1234! |
-| Administrator | admin@unidesk.edu | Demo1234! |
-| Technician | tech1@unidesk.edu | Demo1234! |
-| Faculty | faculty1@unidesk.edu | Demo1234! |
-| Student | student1@unidesk.edu | Demo1234! |
+| Administrator | admin@unidesk.edu | Set by `DEMO_PASSWORD` |
+| Technician | tech1@unidesk.edu | Set by `DEMO_PASSWORD` |
+| Faculty | faculty1@unidesk.edu | Set by `DEMO_PASSWORD` |
+| Student | student1@unidesk.edu | Set by `DEMO_PASSWORD` |
 
-All seeded demo accounts use `Demo1234!`. These credentials are for development only; never use them in production. Login also accepts seeded institutional IDs such as `STU000001`, `EMP000002`, or `EMP000101`.
+The development seed does not create or update Super Admin accounts. Create the initial Super Admin separately with `npm run admin:bootstrap`. Seeded demo users share the configured `DEMO_PASSWORD`; use a unique local-only value, never a production password. Login also accepts seeded institutional IDs such as `STU000001`, `EMP000002`, or `EMP000101`.
 
-The demo seed creates the Super Admin account and assigns Zoe Kim and Eli Stone to Infrastructure Support so team assignment can be tested with multiple technicians.
+The demo data assigns Zoe Kim and Eli Stone to Infrastructure Support so team assignment can be tested with multiple technicians.
 
 ## Database
 
 ```bash
 cd services/api
-npx prisma migrate dev
-# Run manually only against a development database:
+# First set the local-only safeguards and exact database target described below.
+npx prisma migrate reset --skip-seed
+npm run admin:bootstrap
 npm run prisma:seed
 ```
 
-The seed is additive and idempotent: it upserts named demo fixtures and creates missing related history, assignments, notifications, approvals, and SLA records without deleting application data. It refuses to run when `NODE_ENV=production`. Confirm that `services/api/.env` targets your development database before running it.
+`migrate reset --skip-seed` is destructive: verify `DATABASE_URL` points to the intended development database before running it. The reset command applies migrations without automatically seeding. Bootstrap and seeding require explicit opt-in flags and exact database targets; they refuse production mode. Seeding requires a strong `DEMO_PASSWORD`, creates missing demo accounts, leaves existing accounts untouched, and refuses mismatched known demo identities. It does not create or modify any Super Admin.
+
+Set these local-only values in `services/api/.env` after confirming the development database target. The target format is `host:port/database` and must match the host and database in `DATABASE_URL`; these examples are placeholders:
+
+```dotenv
+UNIDESK_ALLOW_ADMIN_BOOTSTRAP=YES
+UNIDESK_ADMIN_BOOTSTRAP_DATABASE_TARGET=localhost:5432/unidesk_dev
+UNIDESK_ALLOW_DEMO_SEEDING=YES
+UNIDESK_DEMO_DATABASE_TARGET=localhost:5432/unidesk_dev
+DEMO_PASSWORD=ChangeMe_LocalDemo_2026!
+```
+
+`npm run admin:bootstrap` is one-time: it creates the initial Super Admin identity defined in the bootstrap transaction only if no Super Admin exists and its email/institutional ID are not already used. The initial account must change its password on first login.
 
 ### Neon connection configuration
 
